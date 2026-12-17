@@ -17,17 +17,11 @@
 </head>
 <body>
   <!-- 来場者用: ファイル切替タブ -->
-  <nav id="tabs" role="tablist">
-    <button class="tab" data-index="0" role="tab"><span class="tab-title">—</span></button>
-    <button class="tab" data-index="1" role="tab"><span class="tab-title">—</span></button>
-  </nav>
+  <nav id="tabs" role="tablist"></nav>
 
-  <!-- 来場者用: PDF 表示領域（縦スクロール／横スワイプで切替） -->
+  <!-- 来場者用: PDF 表示領域（縦スクロール／横スワイプで切替）。タブとビューアは app.js で生成 -->
   <main id="viewers">
-    <div id="track">
-      <div class="viewer" data-index="0"><div class="pages"></div></div>
-      <div class="viewer" data-index="1"><div class="pages"></div></div>
-    </div>
+    <div id="track"></div>
     <button id="toc-btn" hidden>目次</button>
     <div id="page-info" hidden><span id="page-chapter"></span><span id="page-num"></span></div>
   </main>
@@ -72,19 +66,11 @@
       <div class="modal-title">管理者メニュー</div>
 
       <section>
-        <h3>表示するファイル（2つ）</h3>
-        <div class="slot" data-slot="0">
-          <div class="slot-head">タブ 1</div>
-          <div class="slot-file">未選択</div>
-          <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
-          <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
-        </div>
-        <div class="slot" data-slot="1">
-          <div class="slot-head">タブ 2</div>
-          <div class="slot-file">未選択</div>
-          <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
-          <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
-        </div>
+        <h3>表示するファイル</h3>
+        <label class="count-row">ファイル数
+          <select id="file-count"></select>
+        </label>
+        <div id="slots"></div>
         <p class="note">選んだ PDF はこの端末のブラウザ内に保存され、オフラインでも表示できます（サーバーへは送信されません）。</p>
       </section>
 

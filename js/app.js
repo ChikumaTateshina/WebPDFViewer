@@ -4,20 +4,23 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min
 
 const DB_NAME = 'webpdfviewer';
 const DB_STORE = 'slots';
+const META_KEY = 'meta'; // { count }
 const POS_KEY = 'webpdfviewer.position';
 const MAX_CANVAS_PIXELS = 4096 * 4096; // iPad のキャンバスメモリ制限対策
 const MAX_DPR = 2;
+const TABS_PER_ROW = 3; // これを超えるとタブを複数段に積む
 
 const $ = (sel) => document.querySelector(sel);
-const tabs = [...document.querySelectorAll('.tab')];
-const viewers = [...document.querySelectorAll('.viewer')];
 
 const state = {
   config: null,
-  slots: [null, null], // { name, title, blob }
+  count: 2, // 表示するファイル数
+  slots: [], // { name, title, blob } | null
   active: 0,
-  docs: [null, null], // DocView
+  docs: [], // DocView
+  tabs: [], // タブ要素
   adminOpen: false,
+  positionReady: false,
 };
 
 /* ===================================================================
@@ -63,9 +66,8 @@ function installLockdown() {
   // 外付けキーボードのショートカット（ズーム・保存・印刷・検索など）
   document.addEventListener('keydown', (e) => {
     if (state.adminOpen) return;
-    const k = e.key;
     const allowed = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' '];
-    if (e.metaKey || e.ctrlKey || e.altKey || !allowed.includes(k)) e.preventDefault();
+    if (e.metaKey || e.ctrlKey || e.altKey || !allowed.includes(e.key)) e.preventDefault();
   });
 
   // 戻る操作を無効化（ブラウザ表示時）
@@ -123,7 +125,7 @@ function setupFullscreen() {
 }
 
 /* ===================================================================
- * PDF 表示
+ * PDF 表示（1 ファイル分）
  * =================================================================== */
 class DocView {
   constructor(viewer, index) {
@@ -132,9 +134,9 @@ class DocView {
     this.pagesEl = viewer.querySelector('.pages');
     this.pdf = null;
     this.pages = []; // { el, canvas, page, width, height, rendered, task }
+    this.outline = []; // { title, depth, pageIndex, top }
     this.token = 0;
     this.width = 0;
-    this.outline = []; // { title, depth, pageIndex, top }
 
     // 近くのページだけ描画し、遠いページはメモリ解放する
     this.renderObserver = new IntersectionObserver((entries) => {
@@ -148,6 +150,11 @@ class DocView {
       if (state.active === this.index) updatePageInfo();
       savePosition();
     }, { passive: true });
+  }
+
+  /* 表示中のファイルとその両隣だけ描画する（メモリ節約） */
+  isNear() {
+    return Math.abs(this.index - state.active) <= 1;
   }
 
   async load(slot) {
@@ -219,16 +226,20 @@ class DocView {
     }
   }
 
-  scrollToOutline(item) {
+  outlineY(item) {
     const p = this.pages[item.pageIndex];
-    if (!p) return;
+    if (!p) return null;
     let y = p.el.offsetTop;
     if (item.top != null) {
-      const [, , , yMax] = p.page.view; // [x0, y0, x1, y1]
-      const ratio = Math.min(1, Math.max(0, (yMax - item.top) / p.height));
-      y += ratio * p.el.offsetHeight;
+      const yMax = p.page.view[3]; // [x0, y0, x1, y1]
+      y += Math.min(1, Math.max(0, (yMax - item.top) / p.height)) * p.el.offsetHeight;
     }
-    this.viewer.scrollTop = Math.max(0, y - 8);
+    return y;
+  }
+
+  scrollToOutline(item) {
+    const y = this.outlineY(item);
+    if (y != null) this.viewer.scrollTop = Math.max(0, y - 8);
   }
 
   currentPage() {
@@ -246,11 +257,8 @@ class DocView {
     let found = null;
     let foundY = -Infinity;
     for (const it of this.outline) {
-      const p = this.pages[it.pageIndex];
-      if (!p) continue;
-      let y = p.el.offsetTop;
-      if (it.top != null) y += Math.max(0, (p.page.view[3] - it.top) / p.height) * p.el.offsetHeight;
-      if (y <= top + 1 && y >= foundY) { found = it; foundY = y; }
+      const y = this.outlineY(it);
+      if (y != null && y <= top + 1 && y >= foundY) { found = it; foundY = y; }
     }
     return found;
   }
@@ -258,15 +266,18 @@ class DocView {
   clear() {
     this.renderObserver.disconnect();
     this.releaseObserver.disconnect();
-    for (const p of this.pages) {
-      if (p.task) p.task.cancel();
-      if (p.canvas) { p.canvas.width = 0; p.canvas.height = 0; }
-    }
+    this.releaseAll();
     this.pages = [];
     this.outline = [];
     this.pagesEl.innerHTML = '';
     if (this.pdf) { this.pdf.destroy(); this.pdf = null; }
     this.viewer.scrollTop = 0;
+  }
+
+  destroy() {
+    this.token++;
+    this.clear();
+    this.viewer.remove();
   }
 
   targetWidth() {
@@ -287,21 +298,24 @@ class DocView {
       p.rendered = 0; // 再描画が必要
     }
     this.viewer.scrollTop = ratio * this.viewer.scrollHeight;
-    // 表示中のページを描き直す
+    this.renderVisible();
+  }
+
+  /* 画面付近のページを描画 */
+  renderVisible() {
+    const top = this.viewer.scrollTop;
+    const h = this.viewer.clientHeight;
     for (const p of this.pages) {
-      const r = p.el.getBoundingClientRect();
-      const vr = this.viewer.getBoundingClientRect();
-      if (r.bottom > vr.top - vr.height * 1.5 && r.top < vr.bottom + vr.height * 1.5) {
-        this.renderPage(+p.el.dataset.n);
-      }
+      const y = p.el.offsetTop;
+      if (y + p.el.offsetHeight > top - h * 1.5 && y < top + h * 2.5) this.renderPage(+p.el.dataset.n);
     }
   }
 
   async renderPage(i) {
     const p = this.pages[i];
-    if (!p || p.rendered === this.width || p.task) return;
+    if (!p || p.rendered === this.width || p.task || !this.isNear()) return;
     const cssW = this.width;
-    let dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     let scale = (cssW / p.width) * dpr;
     const pixels = p.width * scale * p.height * scale;
     if (pixels > MAX_CANVAS_PIXELS) scale *= Math.sqrt(MAX_CANVAS_PIXELS / pixels);
@@ -321,7 +335,7 @@ class DocView {
       return;
     }
     p.task = null;
-    if (this.pages[i] !== p) return; // 別ファイルに切替済み
+    if (this.pages[i] !== p || !this.isNear()) { canvas.width = 0; canvas.height = 0; return; }
     if (p.canvas) { p.canvas.width = 0; p.canvas.height = 0; p.canvas.remove(); }
     p.canvas = canvas;
     p.el.appendChild(canvas);
@@ -339,6 +353,10 @@ class DocView {
       p.canvas = null;
     }
     p.rendered = 0;
+  }
+
+  releaseAll() {
+    for (let i = 0; i < this.pages.length; i++) this.releasePage(i);
   }
 }
 
@@ -374,21 +392,78 @@ async function dbRun(mode, fn) {
 
 const dbGet = (key) => dbRun('readonly', (s) => s.get(key));
 const dbPut = (key, val) => dbRun('readwrite', (s) => s.put(val, key));
+const dbDelete = (key) => dbRun('readwrite', (s) => s.delete(key));
+
+const maxFiles = () => Math.max(1, Number(state.config.maxFiles) || 8);
+const clampCount = (n) => Math.min(maxFiles(), Math.max(1, Math.floor(Number(n)) || 1));
 
 async function restoreSlots() {
-  for (const i of [0, 1]) {
-    try { state.slots[i] = (await dbGet(i)) || null; } catch (e) { console.error(e); }
+  let meta = null;
+  try { meta = await dbGet(META_KEY); } catch (e) { console.error(e); }
+  state.count = clampCount(meta?.count ?? state.config.defaultFileCount ?? 2);
+  state.slots = [];
+  for (let i = 0; i < state.count; i++) {
+    let s = null;
+    try { s = (await dbGet(i)) || null; } catch (e) { console.error(e); }
+    state.slots.push(s);
   }
 }
 
+/* ===================================================================
+ * タブとビューアの生成
+ * =================================================================== */
+function buildViews() {
+  const n = state.count;
+  const tabsEl = $('#tabs');
+  const track = $('#track');
+
+  for (const d of state.docs) d.destroy();
+  tabsEl.innerHTML = '';
+  track.innerHTML = '';
+
+  // 1 段に最大 3 つ。4 つ以上は段数を増やし、各段の数をなるべく揃える
+  const rows = Math.ceil(n / TABS_PER_ROW);
+  const cols = Math.ceil(n / rows);
+  tabsEl.style.setProperty('--cols', cols);
+  document.documentElement.style.setProperty('--count', n);
+
+  state.tabs = [];
+  state.docs = [];
+  for (let i = 0; i < n; i++) {
+    const tab = document.createElement('button');
+    tab.className = 'tab';
+    tab.setAttribute('role', 'tab');
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    tab.appendChild(title);
+    tab.addEventListener('click', () => setActive(i));
+    tabsEl.appendChild(tab);
+    state.tabs.push(tab);
+
+    const viewer = document.createElement('div');
+    viewer.className = 'viewer';
+    const pages = document.createElement('div');
+    pages.className = 'pages';
+    viewer.appendChild(pages);
+    track.appendChild(viewer);
+    state.docs.push(new DocView(viewer, i));
+  }
+  if (state.active >= n) state.active = 0;
+}
+
 function setActive(i) {
+  const n = state.count;
+  i = Math.min(n - 1, Math.max(0, i));
   state.active = i;
-  tabs.forEach((t, k) => {
+  state.tabs.forEach((t, k) => {
     t.classList.toggle('active', k === i);
     t.setAttribute('aria-selected', String(k === i));
   });
-  viewers.forEach((v, k) => v.classList.toggle('active', k === i));
-  $('#track').style.transform = `translate3d(${-i * 50}%, 0, 0)`;
+  $('#track').style.transform = `translate3d(${(-i * 100) / n}%, 0, 0)`;
+  // 遠いファイルの描画を解放し、近いファイルを描画
+  for (const d of state.docs) {
+    if (d.isNear()) d.renderVisible(); else d.releaseAll();
+  }
   updatePageInfo();
   savePosition();
 }
@@ -422,7 +497,7 @@ function restorePosition() {
       d.viewer.scrollTop = pos.scroll[i] * d.viewer.scrollHeight;
     }
   });
-  setActive(pos.active === 1 ? 1 : 0);
+  setActive(Number.isInteger(pos.active) ? pos.active : 0);
 }
 
 /* ===================================================================
@@ -445,7 +520,7 @@ function updatePageInfo() {
 }
 
 /* ===================================================================
- * 横スワイプで 2 つのファイルを移動
+ * 横スワイプでファイルを移動
  * =================================================================== */
 function setupSwipe() {
   const area = $('#viewers');
@@ -484,7 +559,7 @@ function setupSwipe() {
     dx = mx;
     const w = area.clientWidth;
     // 端では抵抗をつける
-    const atEdge = (state.active === 0 && dx > 0) || (state.active === 1 && dx < 0);
+    const atEdge = (state.active === 0 && dx > 0) || (state.active === state.count - 1 && dx < 0);
     const off = atEdge ? dx / 4 : dx;
     track.style.transform = `translate3d(${-state.active * w + off}px, 0, 0)`;
   });
@@ -497,8 +572,8 @@ function setupSwipe() {
     const w = area.clientWidth;
     const v = dx / Math.max(1, performance.now() - t0); // px/ms
     let next = state.active;
-    if (dx < -w * 0.2 || v < -0.4) next = 1;
-    else if (dx > w * 0.2 || v > 0.4) next = 0;
+    if (dx < -w * 0.2 || v < -0.4) next += 1;
+    else if (dx > w * 0.2 || v > 0.4) next -= 1;
     setActive(next);
   };
   area.addEventListener('pointerup', end);
@@ -507,8 +582,8 @@ function setupSwipe() {
   // 外付けキーボードの左右キー
   document.addEventListener('keydown', (e) => {
     if (state.adminOpen) return;
-    if (e.key === 'ArrowLeft') setActive(0);
-    else if (e.key === 'ArrowRight') setActive(1);
+    if (e.key === 'ArrowLeft') setActive(state.active - 1);
+    else if (e.key === 'ArrowRight') setActive(state.active + 1);
   });
 }
 
@@ -539,7 +614,7 @@ function openToc() {
     });
     list.appendChild(li);
   }
-  $('#toc-title').textContent = tabs[state.active].querySelector('.tab-title').textContent.replace(/\n/g, ' ');
+  $('#toc-title').textContent = state.tabs[state.active].textContent.replace(/\n/g, ' ');
   $('#toc').hidden = false;
   if (curEl) curEl.scrollIntoView({ block: 'center' });
 }
@@ -548,12 +623,16 @@ function closeToc() {
   $('#toc').hidden = true;
 }
 
+/* ===================================================================
+ * 読み込み
+ * =================================================================== */
 async function loadSelection() {
   closeToc();
+  buildViews();
   showMessage('読み込み中…');
   const errors = [];
   await Promise.all(state.slots.map(async (slot, i) => {
-    tabs[i].querySelector('.tab-title').textContent = slot ? slot.title : '（未設定）';
+    state.tabs[i].querySelector('.tab-title').textContent = slot ? slot.title : '（未設定）';
     try {
       await state.docs[i].load(slot);
     } catch (err) {
@@ -561,7 +640,7 @@ async function loadSelection() {
       errors.push(`${slot?.name ?? ''} を表示できません`);
     }
   }));
-  if (!state.slots[0] && !state.slots[1]) {
+  if (!state.slots.some(Boolean)) {
     showMessage('PDF が未設定です。\n管理者メニューから PDF を選択してください。');
   } else {
     showMessage(errors.length ? errors.join('\n') : '');
@@ -586,7 +665,7 @@ function setupIdleReset() {
   for (const type of ['touchstart', 'pointerdown', 'wheel', 'keydown']) {
     document.addEventListener(type, arm, { passive: true, capture: true });
   }
-  for (const v of viewers) v.addEventListener('scroll', arm, { passive: true });
+  document.addEventListener('scroll', arm, { passive: true, capture: true });
   arm();
 }
 
@@ -597,6 +676,8 @@ async function sha256Hex(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+const sizeText = (blob) => `${(blob.size / 1024 / 1024).toFixed(1)} MB`;
 
 function setupAdmin() {
   const hotspot = $('#admin-hotspot');
@@ -667,37 +748,60 @@ function setupAdmin() {
 
   // ---- パネル ----
   const panel = $('#admin-panel');
-  const slotEls = [...panel.querySelectorAll('.slot')];
-  let pending = [null, null]; // パネルで編集中の内容
+  const countSel = $('#file-count');
+  const slotsEl = $('#slots');
+  let pending = []; // パネルで編集中の内容（ファイル数を減らしても保存までは保持）
 
-  function fillSlots() {
-    pending = state.slots.map((s) => (s ? { ...s } : null));
-    slotEls.forEach((el, i) => {
-      const s = pending[i];
-      el.querySelector('.slot-file').textContent = s
-        ? `${s.name}（${(s.blob.size / 1024 / 1024).toFixed(1)} MB）`
-        : '未選択';
-      el.querySelector('.slot-title').value = s ? s.title : '';
-      el.querySelector('input[type=file]').value = '';
+  for (let n = 1; n <= maxFiles(); n++) {
+    const o = document.createElement('option');
+    o.value = String(n);
+    o.textContent = String(n);
+    countSel.appendChild(o);
+  }
+
+  // 表示中のタイトル入力を pending に反映
+  function collectTitles() {
+    slotsEl.querySelectorAll('.slot').forEach((el, i) => {
+      if (pending[i]) pending[i].title = el.querySelector('.slot-title').value;
     });
   }
 
-  slotEls.forEach((el, i) => {
-    el.querySelector('input[type=file]').addEventListener('change', (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      const title = f.name.replace(/\.pdf$/i, '');
-      // File は一時参照のため Blob にコピーして保持
-      pending[i] = { name: f.name, title, blob: new Blob([f], { type: 'application/pdf' }) };
-      el.querySelector('.slot-file').textContent = `${f.name}（${(f.size / 1024 / 1024).toFixed(1)} MB）`;
-      el.querySelector('.slot-title').value = title;
-    });
+  function renderSlots() {
+    const n = clampCount(countSel.value);
+    slotsEl.innerHTML = '';
+    for (let i = 0; i < n; i++) {
+      const s = pending[i];
+      const el = document.createElement('div');
+      el.className = 'slot';
+      el.innerHTML = `
+        <div class="slot-head">タブ ${i + 1}</div>
+        <div class="slot-file"></div>
+        <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
+        <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>`;
+      el.querySelector('.slot-file').textContent = s ? `${s.name}（${sizeText(s.blob)}）` : '未選択';
+      el.querySelector('.slot-title').value = s ? s.title : '';
+      el.querySelector('input[type=file]').addEventListener('change', (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        const title = f.name.replace(/\.pdf$/i, '');
+        // File は一時参照のため Blob にコピーして保持
+        pending[i] = { name: f.name, title, blob: new Blob([f], { type: 'application/pdf' }) };
+        el.querySelector('.slot-file').textContent = `${f.name}（${sizeText(f)}）`;
+        el.querySelector('.slot-title').value = title;
+      });
+      slotsEl.appendChild(el);
+    }
+  }
+
+  countSel.addEventListener('change', () => {
+    collectTitles();
+    renderSlots();
   });
 
   function updateStatus() {
     const lines = [
       `表示モード: ${isStandalone() ? 'ホーム画面アプリ' : 'ブラウザ'}${fsElement() ? '（全画面）' : ''}`,
-      `保存済み PDF: ${state.slots.filter(Boolean).length} / 2`,
+      `保存済み PDF: ${state.slots.filter(Boolean).length} / ${state.count}`,
       `自動リセット: ${Number(state.config.idleResetSeconds) > 0 ? `${state.config.idleResetSeconds} 秒` : '無効'}`,
       `オフラインキャッシュ: ${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '有効' : '未有効'}`,
     ];
@@ -706,7 +810,9 @@ function setupAdmin() {
 
   function openPanel() {
     state.adminOpen = true;
-    fillSlots();
+    pending = state.slots.map((s) => (s ? { ...s } : null));
+    countSel.value = String(state.count);
+    renderSlots();
     updateStatus();
     panel.hidden = false;
   }
@@ -717,23 +823,31 @@ function setupAdmin() {
   }
 
   $('#btn-apply').addEventListener('click', async () => {
-    slotEls.forEach((el, i) => {
-      if (pending[i]) pending[i].title = el.querySelector('.slot-title').value.trim() || pending[i].name;
-    });
+    collectTitles();
+    const n = clampCount(countSel.value);
+    const next = [];
+    for (let i = 0; i < n; i++) {
+      const s = pending[i];
+      next.push(s ? { ...s, title: s.title.trim() || s.name.replace(/\.pdf$/i, '') } : null);
+    }
     try {
-      for (const i of [0, 1]) {
-        if (pending[i]) {
-          // Blob を ArrayBuffer にして保存（iOS の IndexedDB Blob 不具合対策）
-          const buf = await pending[i].blob.arrayBuffer();
-          await dbPut(i, { name: pending[i].name, title: pending[i].title, blob: new Blob([buf], { type: 'application/pdf' }) });
+      for (let i = 0; i < maxFiles(); i++) {
+        if (next[i]) {
+          // Blob を ArrayBuffer 経由で保存（iOS の IndexedDB Blob 不具合対策）
+          const buf = await next[i].blob.arrayBuffer();
+          await dbPut(i, { name: next[i].name, title: next[i].title, blob: new Blob([buf], { type: 'application/pdf' }) });
+        } else {
+          await dbDelete(i); // 使わない枠は削除して容量を空ける
         }
       }
+      await dbPut(META_KEY, { count: n });
     } catch (err) {
       console.error(err);
       alert('保存に失敗しました。端末の空き容量を確認してください。');
       return;
     }
-    state.slots = pending.map((s) => (s ? { ...s } : null));
+    state.count = n;
+    state.slots = next;
     closePanel();
     state.active = 0;
     await loadSelection();
@@ -772,12 +886,12 @@ async function main() {
     idleResetSeconds: 0,
     adminHoldSeconds: 3,
     adminPinSha256: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4', // 1234
+    defaultFileCount: 2,
+    maxFiles: 8,
     ...state.config,
   };
   if (state.config.title) document.title = state.config.title;
 
-  state.docs = viewers.map((v, i) => new DocView(v, i));
-  tabs.forEach((t, i) => t.addEventListener('click', () => setActive(i)));
   $('#toc-btn').addEventListener('click', openToc);
   $('#toc-backdrop').addEventListener('click', closeToc);
   setupSwipe();
