@@ -1,0 +1,354 @@
+:root {
+  --bg: #111;
+  --text: #f2f2f2;
+  --accent: #888;
+  --tab-height: 52px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+* {
+  box-sizing: border-box;
+  /* 長押しメニュー・選択・ハイライトを無効化 */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif;
+  /* ページ全体のピンチ・ダブルタップズームを禁止 */
+  touch-action: none;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
+}
+
+/* ---------- タブ ---------- */
+#tabs {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--tab-height) + var(--safe-top));
+  padding: var(--safe-top) 88px 0;
+  display: flex;
+  background: var(--bg);
+  border-bottom: 1px solid #333;
+  z-index: 10;
+}
+
+.tab {
+  flex: 1 1 0;
+  min-width: 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: #777;
+  font-size: 17px;
+  padding: 0 16px;
+}
+
+.tab .tab-title {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tab.active {
+  color: #fff;
+  border-bottom-color: #fff;
+}
+
+/* ---------- ビューア ---------- */
+#viewers {
+  position: absolute;
+  top: calc(var(--tab-height) + var(--safe-top));
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+
+.viewer {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  /* 縦スクロールのみ許可 */
+  touch-action: pan-y;
+  visibility: hidden;
+}
+
+.viewer.active {
+  visibility: visible;
+}
+
+.pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 calc(8px + var(--safe-bottom));
+}
+
+.page {
+  position: relative;
+  background: #fff;
+  flex: none;
+}
+
+.page canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+#message {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 20px 28px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.75);
+  font-size: 18px;
+  text-align: center;
+  z-index: 20;
+  pointer-events: none;
+  max-width: 80%;
+  white-space: pre-line;
+}
+
+/* ---------- 全画面開始オーバーレイ ---------- */
+#start-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+}
+
+.start-box {
+  font-size: 20px;
+  color: #ccc;
+}
+
+/* ---------- 管理者入口 ---------- */
+#admin-hotspot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 88px;
+  height: calc(var(--tab-height) + var(--safe-top));
+  z-index: 60;
+}
+
+#hold-progress {
+  position: absolute;
+  top: calc(var(--safe-top) + 6px);
+  right: 6px;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  z-index: 61;
+  pointer-events: none;
+  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1turn), rgba(255, 255, 255, 0.12) 0);
+  -webkit-mask: radial-gradient(circle, transparent 18px, #000 19px);
+  mask: radial-gradient(circle, transparent 18px, #000 19px);
+}
+
+/* ---------- モーダル ---------- */
+.modal {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden] {
+  display: none;
+}
+
+.modal-box {
+  background: #222;
+  border-radius: 16px;
+  padding: 24px;
+  max-height: 90%;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.modal-title {
+  font-size: 22px;
+  font-weight: 700;
+  margin-bottom: 16px;
+  text-align: center;
+}
+
+.pin-box {
+  width: 340px;
+}
+
+#pin-dots {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  height: 24px;
+  margin-bottom: 20px;
+}
+
+#pin-dots span {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+#pin-dots.error span {
+  background: #ef4444;
+}
+
+#pin-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+#pin-pad button {
+  height: 64px;
+  border: none;
+  border-radius: 12px;
+  background: #3a3a3a;
+  font-size: 26px;
+}
+
+#pin-pad button.sub {
+  font-size: 16px;
+  background: #2c2c2c;
+}
+
+#pin-pad button:active {
+  background: #555;
+}
+
+.admin-box {
+  width: min(560px, 92vw);
+}
+
+.admin-box section {
+  margin-bottom: 20px;
+}
+
+.admin-box h3 {
+  font-size: 16px;
+  margin: 0 0 10px;
+  color: #aaa;
+}
+
+.admin-box label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 17px;
+}
+
+.slot {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: #2c2c2c;
+}
+
+.slot-head {
+  font-weight: 700;
+  grid-column: 1 / -1;
+}
+
+.slot-file {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  color: #aaa;
+  word-break: break-all;
+}
+
+.slot-title {
+  font-size: 17px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #333;
+  color: #fff;
+  border: 1px solid #555;
+  min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.admin-box .file-btn {
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: #4b5563;
+  font-size: 16px;
+  justify-content: center;
+}
+
+.admin-box .buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.admin-box .buttons button {
+  padding: 14px;
+  border: none;
+  border-radius: 10px;
+  background: #3a3a3a;
+  font-size: 16px;
+}
+
+.admin-box .buttons button.primary {
+  grid-column: 1 / -1;
+  background: #f2f2f2;
+  color: #111;
+  font-weight: 700;
+}
+
+.note {
+  font-size: 14px;
+  color: #999;
+  margin: 6px 0 0;
+  white-space: pre-line;
+  -webkit-user-select: text;
+  user-select: text;
+}

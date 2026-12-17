@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PDF Viewer">
+  <meta name="format-detection" content="telephone=no, email=no, address=no">
+  <meta name="theme-color" content="#111111">
+  <title>PDF Viewer</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- 来場者用: ファイル切替タブ -->
+  <nav id="tabs" role="tablist">
+    <button class="tab" data-index="0" role="tab"><span class="tab-title">—</span></button>
+    <button class="tab" data-index="1" role="tab"><span class="tab-title">—</span></button>
+  </nav>
+
+  <!-- 来場者用: PDF 表示領域（縦スクロールのみ） -->
+  <main id="viewers">
+    <div class="viewer" data-index="0"><div class="pages"></div></div>
+    <div class="viewer" data-index="1"><div class="pages"></div></div>
+  </main>
+
+  <div id="message" hidden></div>
+
+  <!-- 全画面開始用オーバーレイ（ブラウザ表示時のみ） -->
+  <div id="start-overlay" hidden>
+    <div class="start-box">画面をタップしてください</div>
+  </div>
+
+  <!-- 管理者モード入口: 右上の透明エリアを長押し -->
+  <div id="admin-hotspot" aria-hidden="true"></div>
+  <div id="hold-progress" hidden></div>
+
+  <!-- PIN 入力 -->
+  <div id="pin-dialog" class="modal" hidden>
+    <div class="modal-box pin-box">
+      <div class="modal-title">管理者 PIN</div>
+      <div id="pin-dots"></div>
+      <div id="pin-pad">
+        <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
+        <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button>
+        <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
+        <button data-key="cancel" class="sub">キャンセル</button><button data-key="0">0</button><button data-key="back" class="sub">←</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 管理者パネル -->
+  <div id="admin-panel" class="modal" hidden>
+    <div class="modal-box admin-box">
+      <div class="modal-title">管理者メニュー</div>
+
+      <section>
+        <h3>表示するファイル（2つ）</h3>
+        <div class="slot" data-slot="0">
+          <div class="slot-head">タブ 1</div>
+          <div class="slot-file">未選択</div>
+          <input class="slot-title" type="text" placeholder="タブに表示する名前">
+          <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
+        </div>
+        <div class="slot" data-slot="1">
+          <div class="slot-head">タブ 2</div>
+          <div class="slot-file">未選択</div>
+          <input class="slot-title" type="text" placeholder="タブに表示する名前">
+          <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
+        </div>
+        <p class="note">選んだ PDF はこの端末のブラウザ内に保存され、オフラインでも表示できます（サーバーへは送信されません）。</p>
+      </section>
+
+      <section class="buttons">
+        <button id="btn-apply" class="primary">保存して表示</button>
+        <button id="btn-fullscreen">全画面にする</button>
+        <button id="btn-exit-fullscreen">全画面を解除</button>
+        <button id="btn-reload">再読み込み（最新を取得）</button>
+        <button id="btn-close">閉じる</button>
+      </section>
+
+      <section>
+        <h3>状態</h3>
+        <div id="status" class="note"></div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
