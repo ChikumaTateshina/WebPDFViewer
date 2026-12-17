@@ -22,11 +22,24 @@
     <button class="tab" data-index="1" role="tab"><span class="tab-title">—</span></button>
   </nav>
 
-  <!-- 来場者用: PDF 表示領域（縦スクロールのみ） -->
+  <!-- 来場者用: PDF 表示領域（縦スクロール／横スワイプで切替） -->
   <main id="viewers">
-    <div class="viewer" data-index="0"><div class="pages"></div></div>
-    <div class="viewer" data-index="1"><div class="pages"></div></div>
+    <div id="track">
+      <div class="viewer" data-index="0"><div class="pages"></div></div>
+      <div class="viewer" data-index="1"><div class="pages"></div></div>
+    </div>
+    <button id="toc-btn" hidden>目次</button>
+    <div id="page-info" hidden><span id="page-chapter"></span><span id="page-num"></span></div>
   </main>
+
+  <!-- 目次（PDF のしおり） -->
+  <div id="toc" hidden>
+    <div id="toc-backdrop"></div>
+    <nav id="toc-panel">
+      <div id="toc-title">目次</div>
+      <ol id="toc-list"></ol>
+    </nav>
+  </div>
 
   <div id="message" hidden></div>
 
@@ -63,13 +76,13 @@
         <div class="slot" data-slot="0">
           <div class="slot-head">タブ 1</div>
           <div class="slot-file">未選択</div>
-          <input class="slot-title" type="text" placeholder="タブに表示する名前">
+          <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
           <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
         </div>
         <div class="slot" data-slot="1">
           <div class="slot-head">タブ 2</div>
           <div class="slot-file">未選択</div>
-          <input class="slot-title" type="text" placeholder="タブに表示する名前">
+          <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
           <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
         </div>
         <p class="note">選んだ PDF はこの端末のブラウザ内に保存され、オフラインでも表示できます（サーバーへは送信されません）。</p>

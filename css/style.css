@@ -33,6 +33,8 @@ html, body {
 body {
   position: fixed;
   inset: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 button {
@@ -43,11 +45,9 @@ button {
 
 /* ---------- タブ ---------- */
 #tabs {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: calc(var(--tab-height) + var(--safe-top));
+  position: relative;
+  flex: none;
+  min-height: calc(var(--tab-height) + var(--safe-top));
   padding: var(--safe-top) 88px 0;
   display: flex;
   background: var(--bg);
@@ -63,14 +63,18 @@ button {
   background: none;
   color: #777;
   font-size: 17px;
-  padding: 0 16px;
+  line-height: 1.35;
+  padding: 10px 16px;
 }
 
+/* タイトルは複数行（改行・折り返し）に対応、最大 3 行 */
 .tab .tab-title {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .tab.active {
@@ -80,27 +84,36 @@ button {
 
 /* ---------- ビューア ---------- */
 #viewers {
-  position: absolute;
-  top: calc(var(--tab-height) + var(--safe-top));
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 2 つのビューアを横に並べ、スワイプで移動 */
+#track {
+  display: flex;
+  width: 200%;
+  height: 100%;
+  transition: transform 0.3s ease;
+  will-change: transform;
+}
+
+#track.dragging {
+  transition: none;
 }
 
 .viewer {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: none;
+  width: 50%;
+  height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-  /* 縦スクロールのみ許可 */
+  /* 縦スクロールはブラウザ、横はスワイプ処理 */
   touch-action: pan-y;
-  visibility: hidden;
-}
-
-.viewer.active {
-  visibility: visible;
 }
 
 .pages {
@@ -123,6 +136,118 @@ button {
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+/* ---------- ページ数・目次ボタン ---------- */
+#page-info {
+  position: absolute;
+  right: 12px;
+  bottom: calc(12px + var(--safe-bottom));
+  display: flex;
+  gap: 10px;
+  max-width: 60%;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(17, 17, 17, 0.7);
+  color: #ddd;
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+#page-chapter {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #aaa;
+}
+
+#page-chapter:empty {
+  display: none;
+}
+
+#page-num {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#toc-btn {
+  position: absolute;
+  left: 12px;
+  bottom: calc(12px + var(--safe-bottom));
+  padding: 6px 14px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(17, 17, 17, 0.7);
+  color: #ddd;
+  font-size: 14px;
+  z-index: 5;
+}
+
+/* ---------- 目次 ---------- */
+#toc {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+}
+
+#toc-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+#toc-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(440px, 80vw);
+  padding: calc(var(--safe-top) + 16px) 0 calc(16px + var(--safe-bottom));
+  background: var(--bg);
+  border-right: 1px solid #333;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+#toc-title {
+  padding: 0 20px 12px;
+  font-size: 15px;
+  color: #888;
+}
+
+#toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#toc-list li {
+  display: flex;
+  gap: 12px;
+  padding: 12px 20px;
+  padding-left: calc(20px + var(--depth, 0) * 18px);
+  font-size: 16px;
+  line-height: 1.4;
+  color: #ddd;
+}
+
+#toc-list li.current {
+  background: #222;
+  color: #fff;
+}
+
+#toc-list .toc-text {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+#toc-list .toc-page {
+  flex: none;
+  color: #777;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 #message {
@@ -192,7 +317,8 @@ button {
   background: rgba(0, 0, 0, 0.7);
 }
 
-.modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden] {
+.modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden],
+#toc[hidden], #toc-btn[hidden], #page-info[hidden] {
   display: none;
 }
 
@@ -310,6 +436,8 @@ button {
   color: #fff;
   border: 1px solid #555;
   min-width: 0;
+  font-family: inherit;
+  resize: none;
   -webkit-user-select: text;
   user-select: text;
 }

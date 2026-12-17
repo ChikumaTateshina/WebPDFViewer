@@ -4,6 +4,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min
 
 const DB_NAME = 'webpdfviewer';
 const DB_STORE = 'slots';
+const POS_KEY = 'webpdfviewer.position';
 const MAX_CANVAS_PIXELS = 4096 * 4096; // iPad のキャンバスメモリ制限対策
 const MAX_DPR = 2;
 
@@ -63,7 +64,7 @@ function installLockdown() {
   document.addEventListener('keydown', (e) => {
     if (state.adminOpen) return;
     const k = e.key;
-    const allowed = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+    const allowed = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' '];
     if (e.metaKey || e.ctrlKey || e.altKey || !allowed.includes(k)) e.preventDefault();
   });
 
@@ -133,6 +134,7 @@ class DocView {
     this.pages = []; // { el, canvas, page, width, height, rendered, task }
     this.token = 0;
     this.width = 0;
+    this.outline = []; // { title, depth, pageIndex, top }
 
     // 近くのページだけ描画し、遠いページはメモリ解放する
     this.renderObserver = new IntersectionObserver((entries) => {
@@ -142,6 +144,10 @@ class DocView {
       for (const en of entries) if (!en.isIntersecting) this.releasePage(+en.target.dataset.n);
     }, { root: viewer, rootMargin: '400% 0px' });
 
+    viewer.addEventListener('scroll', () => {
+      if (state.active === this.index) updatePageInfo();
+      savePosition();
+    }, { passive: true });
   }
 
   async load(slot) {
@@ -173,6 +179,80 @@ class DocView {
       this.renderObserver.observe(p.el);
       this.releaseObserver.observe(p.el);
     }
+    await this.loadOutline(token);
+  }
+
+  /* PDF のしおり（章構造）を読み込み、各項目のページを解決 */
+  async loadOutline(token) {
+    let items = null;
+    try { items = await this.pdf.getOutline(); } catch (_) { /* noop */ }
+    if (!items || token !== this.token) return;
+    const flat = [];
+    const walk = async (list, depth) => {
+      for (const it of list) {
+        const pos = await this.resolveDest(it.dest);
+        if (token !== this.token) return;
+        const title = (it.title || '').trim();
+        if (pos && title) flat.push({ title, depth, ...pos });
+        if (it.items?.length) await walk(it.items, depth + 1);
+      }
+    };
+    await walk(items, 0);
+    if (token === this.token) this.outline = flat;
+  }
+
+  async resolveDest(dest) {
+    try {
+      if (typeof dest === 'string') dest = await this.pdf.getDestination(dest);
+      if (!Array.isArray(dest)) return null;
+      const ref = dest[0];
+      const pageIndex = typeof ref === 'number' ? ref : await this.pdf.getPageIndex(ref);
+      // ページ内の位置（PDF 座標の上端）
+      const kind = dest[1]?.name;
+      let top = null;
+      if (kind === 'XYZ') top = dest[3];
+      else if (kind === 'FitH' || kind === 'FitBH') top = dest[2];
+      else if (kind === 'FitR') top = dest[5];
+      return { pageIndex, top: typeof top === 'number' ? top : null };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  scrollToOutline(item) {
+    const p = this.pages[item.pageIndex];
+    if (!p) return;
+    let y = p.el.offsetTop;
+    if (item.top != null) {
+      const [, , , yMax] = p.page.view; // [x0, y0, x1, y1]
+      const ratio = Math.min(1, Math.max(0, (yMax - item.top) / p.height));
+      y += ratio * p.el.offsetHeight;
+    }
+    this.viewer.scrollTop = Math.max(0, y - 8);
+  }
+
+  currentPage() {
+    const top = this.viewer.scrollTop + this.viewer.clientHeight / 3;
+    let n = 0;
+    for (let i = 0; i < this.pages.length; i++) {
+      if (this.pages[i].el.offsetTop <= top) n = i; else break;
+    }
+    return n;
+  }
+
+  /* 現在位置に対応するしおり項目 */
+  currentOutline() {
+    const top = this.viewer.scrollTop + this.viewer.clientHeight / 3;
+    let found = null;
+    let foundY = -Infinity;
+    for (const it of this.outline) {
+      const p = this.pages[it.pageIndex];
+      if (!p) continue;
+      let y = p.el.offsetTop;
+      if (it.top != null) y += Math.max(0, (p.page.view[3] - it.top) / p.height) * p.el.offsetHeight;
+      if (y <= top + 1 && y >= foundY) { found = it; foundY = y; }
+    }
+    return found;
   }
 
   clear() {
@@ -183,6 +263,7 @@ class DocView {
       if (p.canvas) { p.canvas.width = 0; p.canvas.height = 0; }
     }
     this.pages = [];
+    this.outline = [];
     this.pagesEl.innerHTML = '';
     if (this.pdf) { this.pdf.destroy(); this.pdf = null; }
     this.viewer.scrollTop = 0;
@@ -307,9 +388,168 @@ function setActive(i) {
     t.setAttribute('aria-selected', String(k === i));
   });
   viewers.forEach((v, k) => v.classList.toggle('active', k === i));
+  $('#track').style.transform = `translate3d(${-i * 50}%, 0, 0)`;
+  updatePageInfo();
+  savePosition();
+}
+
+/* ===================================================================
+ * 前回の表示位置（タブ・スクロール）を保存・復元
+ * =================================================================== */
+let saveTimer = 0;
+function savePosition() {
+  if (!state.positionReady || state.config.restoreLastPosition === false) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const scroll = state.docs.map((d) => {
+      const h = d.viewer.scrollHeight;
+      return h > 0 ? d.viewer.scrollTop / h : 0;
+    });
+    const names = state.slots.map((s) => s?.name ?? null);
+    try { localStorage.setItem(POS_KEY, JSON.stringify({ active: state.active, scroll, names })); } catch (_) { /* noop */ }
+  }, 300);
+}
+
+function restorePosition() {
+  state.positionReady = true;
+  if (state.config.restoreLastPosition === false) return;
+  let pos = null;
+  try { pos = JSON.parse(localStorage.getItem(POS_KEY)); } catch (_) { /* noop */ }
+  if (!pos) return;
+  state.docs.forEach((d, i) => {
+    // 同じファイルのときだけスクロール位置を戻す
+    if (pos.names?.[i] && pos.names[i] === state.slots[i]?.name && pos.scroll?.[i] > 0) {
+      d.viewer.scrollTop = pos.scroll[i] * d.viewer.scrollHeight;
+    }
+  });
+  setActive(pos.active === 1 ? 1 : 0);
+}
+
+/* ===================================================================
+ * ページ数・章名の表示
+ * =================================================================== */
+let pageInfoRaf = 0;
+function updatePageInfo() {
+  cancelAnimationFrame(pageInfoRaf);
+  pageInfoRaf = requestAnimationFrame(() => {
+    const doc = state.docs[state.active];
+    const info = $('#page-info');
+    const hasPages = !!doc && doc.pages.length > 0;
+    info.hidden = !hasPages;
+    $('#toc-btn').hidden = !(hasPages && doc.outline.length && state.config.showOutline !== false);
+    if (!hasPages) return;
+    $('#page-num').textContent = `${doc.currentPage() + 1} / ${doc.pages.length}`;
+    const ch = state.config.showOutline !== false ? doc.currentOutline() : null;
+    $('#page-chapter').textContent = ch ? ch.title : '';
+  });
+}
+
+/* ===================================================================
+ * 横スワイプで 2 つのファイルを移動
+ * =================================================================== */
+function setupSwipe() {
+  const area = $('#viewers');
+  const track = $('#track');
+  let id = null;
+  let sx = 0;
+  let sy = 0;
+  let dx = 0;
+  let t0 = 0;
+  let mode = null; // 'h' | 'v'
+
+  area.addEventListener('pointerdown', (e) => {
+    if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.target.closest('#toc-btn')) return;
+    id = e.pointerId;
+    sx = e.clientX;
+    sy = e.clientY;
+    dx = 0;
+    t0 = performance.now();
+    mode = null;
+  });
+
+  area.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== id) return;
+    const mx = e.clientX - sx;
+    const my = e.clientY - sy;
+    if (!mode) {
+      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+      mode = Math.abs(mx) > Math.abs(my) * 1.2 ? 'h' : 'v';
+      if (mode === 'h') {
+        track.classList.add('dragging');
+        try { area.setPointerCapture(id); } catch (_) { /* noop */ }
+      }
+    }
+    if (mode !== 'h') return;
+    dx = mx;
+    const w = area.clientWidth;
+    // 端では抵抗をつける
+    const atEdge = (state.active === 0 && dx > 0) || (state.active === 1 && dx < 0);
+    const off = atEdge ? dx / 4 : dx;
+    track.style.transform = `translate3d(${-state.active * w + off}px, 0, 0)`;
+  });
+
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null;
+    if (mode !== 'h') return;
+    track.classList.remove('dragging');
+    const w = area.clientWidth;
+    const v = dx / Math.max(1, performance.now() - t0); // px/ms
+    let next = state.active;
+    if (dx < -w * 0.2 || v < -0.4) next = 1;
+    else if (dx > w * 0.2 || v > 0.4) next = 0;
+    setActive(next);
+  };
+  area.addEventListener('pointerup', end);
+  area.addEventListener('pointercancel', end);
+
+  // 外付けキーボードの左右キー
+  document.addEventListener('keydown', (e) => {
+    if (state.adminOpen) return;
+    if (e.key === 'ArrowLeft') setActive(0);
+    else if (e.key === 'ArrowRight') setActive(1);
+  });
+}
+
+/* ===================================================================
+ * 目次（しおり）
+ * =================================================================== */
+function openToc() {
+  const doc = state.docs[state.active];
+  if (!doc || !doc.outline.length) return;
+  const list = $('#toc-list');
+  list.innerHTML = '';
+  const cur = doc.currentOutline();
+  let curEl = null;
+  for (const it of doc.outline) {
+    const li = document.createElement('li');
+    li.style.setProperty('--depth', Math.min(it.depth, 4));
+    const text = document.createElement('span');
+    text.className = 'toc-text';
+    text.textContent = it.title;
+    const pg = document.createElement('span');
+    pg.className = 'toc-page';
+    pg.textContent = String(it.pageIndex + 1);
+    li.append(text, pg);
+    if (it === cur) { li.classList.add('current'); curEl = li; }
+    li.addEventListener('click', () => {
+      doc.scrollToOutline(it);
+      closeToc();
+    });
+    list.appendChild(li);
+  }
+  $('#toc-title').textContent = tabs[state.active].querySelector('.tab-title').textContent.replace(/\n/g, ' ');
+  $('#toc').hidden = false;
+  if (curEl) curEl.scrollIntoView({ block: 'center' });
+}
+
+function closeToc() {
+  $('#toc').hidden = true;
 }
 
 async function loadSelection() {
+  closeToc();
   showMessage('読み込み中…');
   const errors = [];
   await Promise.all(state.slots.map(async (slot, i) => {
@@ -338,6 +578,7 @@ function setupIdleReset() {
   let timer = 0;
   const reset = () => {
     if (state.adminOpen) return arm();
+    closeToc();
     for (const d of state.docs) d.viewer.scrollTo({ top: 0 });
     setActive(0);
   };
@@ -537,11 +778,17 @@ async function main() {
 
   state.docs = viewers.map((v, i) => new DocView(v, i));
   tabs.forEach((t, i) => t.addEventListener('click', () => setActive(i)));
+  $('#toc-btn').addEventListener('click', openToc);
+  $('#toc-backdrop').addEventListener('click', closeToc);
+  setupSwipe();
 
   let resizeTimer = 0;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => state.docs.forEach((d) => d.layout()), 200);
+    resizeTimer = setTimeout(() => {
+      state.docs.forEach((d) => d.layout());
+      updatePageInfo();
+    }, 200);
   });
 
   setupFullscreen();
@@ -552,6 +799,7 @@ async function main() {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   await restoreSlots();
   await loadSelection();
+  restorePosition();
 }
 
 main();
