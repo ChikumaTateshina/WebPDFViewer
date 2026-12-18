@@ -1,0 +1,5 @@
+# 試験用 PDF（git 管理外）
+/test-pdfs/
+
+# macOS
+.DS_Store

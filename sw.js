@@ -1,5 +1,7 @@
 // オフライン用キャッシュ（アプリ本体のみ。PDF は IndexedDB に保存）
-const CACHE = 'webpdfviewer-v6';
+importScripts('./vendor/pdfjs/asset-list.js');
+
+const CACHE = 'webpdfviewer-v7';
 const ASSETS = [
   './',
   './index.html',
@@ -12,6 +14,8 @@ const ASSETS = [
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './vendor/pdfjs/asset-list.js',
+  ...self.PDFJS_ASSETS,
 ];
 
 self.addEventListener('install', (e) => {

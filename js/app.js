@@ -2,6 +2,15 @@ import * as pdfjsLib from '../vendor/pdfjs/pdf.min.mjs';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 
+// 日本語など非埋め込みフォントの PDF 用（CMap・標準フォントを同梱）
+const PDF_OPTIONS = {
+  cMapUrl: new URL('../vendor/pdfjs/cmaps/', import.meta.url).href,
+  cMapPacked: true,
+  standardFontDataUrl: new URL('../vendor/pdfjs/standard_fonts/', import.meta.url).href,
+  isEvalSupported: false,
+  enableXfa: false,
+};
+
 /* IndexedDB */
 const DB_NAME = 'webpdfviewer';
 const DB_VERSION = 3;
@@ -181,11 +190,7 @@ class DocView {
     if (!blob) return;
 
     const data = new Uint8Array(await blob.arrayBuffer());
-    const pdf = await pdfjsLib.getDocument({
-      data,
-      isEvalSupported: false,
-      enableXfa: false,
-    }).promise;
+    const pdf = await pdfjsLib.getDocument({ ...PDF_OPTIONS, data }).promise;
     if (token !== this.token) { pdf.destroy(); return; }
     this.pdf = pdf;
 
@@ -1037,7 +1042,7 @@ const sizeText = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 /* 1 ページ目のサムネイル・ページ数・検索用本文 */
 async function analyzePdf(buf, onPage) {
-  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)), isEvalSupported: false }).promise;
+  const pdf = await pdfjsLib.getDocument({ ...PDF_OPTIONS, data: new Uint8Array(buf.slice(0)) }).promise;
   try {
     const page = await pdf.getPage(1);
     const vp1 = page.getViewport({ scale: 1 });
