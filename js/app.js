@@ -640,9 +640,49 @@ function updatePageInfo() {
 /* ===================================================================
  * 横スワイプでファイルを移動（タブ表示）
  * =================================================================== */
+/* フォルダ表示で開いている PDF と同じフォルダの PDF 一覧 */
+function libSiblings() {
+  const cur = state.lib.files.find((f) => f.id === state.lib.fileId);
+  return cur ? filesIn(cur.folderId) : [];
+}
+const EDGE_WIDTH = 32; // 画面左端からこの幅で始めた右スワイプは「戻る」
+const libFileOpen = () => state.mode === 'library' && !!state.lib.fileId && !libraryVisible();
+const libFileSwipe = () => state.mode === 'library' && !!state.lib.fileId && !libraryVisible() && libSiblings().length > 1;
+
+/* フォルダ表示: 開いている PDF からフォルダ内の次／前の PDF へ（最後の次は最初へ） */
+let fileSliding = false;
+async function slideToFile(dir) {
+  const files = libSiblings();
+  const n = files.length;
+  if (n < 2 || fileSliding) return;
+  fileSliding = true;
+  const track = $('#track');
+  const w = $('#viewers').clientWidth;
+  const idx = Math.max(0, files.findIndex((f) => f.id === state.lib.fileId));
+  const next = files[(idx + dir + n) % n];
+  try {
+    track.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
+    track.style.transform = `translate3d(${-dir * w * 0.5}px, 0, 0)`;
+    track.style.opacity = '0';
+    await new Promise((r) => setTimeout(r, 160));
+    await openLibFile(next.id);
+    track.style.transition = 'none';
+    track.style.transform = `translate3d(${dir * w * 0.3}px, 0, 0)`;
+    void track.offsetWidth; // 反映させてからアニメーション
+    track.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
+    track.style.transform = 'translate3d(0, 0, 0)';
+    track.style.opacity = '';
+    setTimeout(() => { track.style.transition = ''; }, 220);
+  } finally {
+    fileSliding = false;
+  }
+}
+
 function setupSwipe() {
   const area = $('#viewers');
   const track = $('#track');
+  let fileMode = false; // true: フォルダ表示で PDF を切り替える
+  let edgeMode = false; // true: 左端からのスワイプで一覧へ戻る
   let id = null;
   let sx = 0;
   let sy = 0;
@@ -652,7 +692,10 @@ function setupSwipe() {
 
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || state.docs.length < 2) return;
+    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || fileSliding) return;
+    edgeMode = libFileOpen() && e.clientX - area.getBoundingClientRect().left <= EDGE_WIDTH;
+    fileMode = !edgeMode && libFileSwipe();
+    if (!edgeMode && !fileMode && (state.mode !== 'tabs' || state.docs.length < 2)) return;
     id = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
@@ -676,6 +719,17 @@ function setupSwipe() {
     if (mode !== 'h') return;
     dx = mx;
     const w = area.clientWidth;
+    if (edgeMode) {
+      const x = Math.max(0, dx);
+      track.style.transform = `translate3d(${x}px, 0, 0)`;
+      track.style.opacity = String(1 - Math.min(0.6, x / w));
+      return;
+    }
+    if (fileMode) {
+      track.style.transform = `translate3d(${dx}px, 0, 0)`;
+      track.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / w));
+      return;
+    }
     // 端では抵抗をつける
     const atEdge = (state.active === 0 && dx > 0) || (state.active === state.docs.length - 1 && dx < 0);
     const off = atEdge ? dx / 4 : dx;
@@ -689,6 +743,31 @@ function setupSwipe() {
     track.classList.remove('dragging');
     const w = area.clientWidth;
     const v = dx / Math.max(1, performance.now() - t0); // px/ms
+    if (edgeMode) {
+      if (dx > w * 0.25 || v > 0.4) {
+        track.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
+        track.style.transform = `translate3d(${w}px, 0, 0)`;
+        track.style.opacity = '0';
+        setTimeout(() => {
+          track.style.transition = '';
+          track.style.opacity = '';
+          libraryBack();
+        }, 160);
+      } else {
+        track.style.transform = 'translate3d(0, 0, 0)';
+        track.style.opacity = '';
+      }
+      return;
+    }
+    if (fileMode) {
+      if (dx < -w * 0.2 || v < -0.4) slideToFile(1);
+      else if (dx > w * 0.2 || v > 0.4) slideToFile(-1);
+      else {
+        track.style.transform = 'translate3d(0, 0, 0)';
+        track.style.opacity = '';
+      }
+      return;
+    }
     let next = state.active;
     if (dx < -w * 0.2 || v < -0.4) next += 1;
     else if (dx > w * 0.2 || v > 0.4) next -= 1;
@@ -699,7 +778,13 @@ function setupSwipe() {
 
   // 外付けキーボードの左右キー
   document.addEventListener('keydown', (e) => {
-    if (state.adminOpen || state.mode !== 'tabs') return;
+    if (state.adminOpen || e.target.closest?.('input')) return;
+    if (libFileSwipe()) {
+      if (e.key === 'ArrowLeft') slideToFile(-1);
+      else if (e.key === 'ArrowRight') slideToFile(1);
+      return;
+    }
+    if (state.mode !== 'tabs') return;
     if (e.key === 'ArrowLeft') setActive(state.active - 1);
     else if (e.key === 'ArrowRight') setActive(state.active + 1);
   });
@@ -1064,7 +1149,7 @@ async function openLibFile(fileId, page = null) {
   try { blob = pdfBlob(await idb.get(ST_BLOBS, fileId)); } catch (e) { console.error(e); }
   if (!blob) { showMessage(`${file.name} を読み込めません`); return; }
   $('#lib-search').blur();
-  state.lib.gridScroll = $('#library').scrollTop;
+  if (libraryVisible()) state.lib.gridScroll = $('#library').scrollTop; // 一覧から開いたときだけ記録
   if (!state.lib.query) state.lib.folderId = file.folderId;
   state.lib.fileId = fileId;
   revokeThumbs();
