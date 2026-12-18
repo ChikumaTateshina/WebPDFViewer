@@ -2,32 +2,50 @@ import * as pdfjsLib from '../vendor/pdfjs/pdf.min.mjs';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 
+/* IndexedDB */
 const DB_NAME = 'webpdfviewer';
-const DB_STORE = 'slots';
-const META_KEY = 'meta'; // { count }
-const POS_KEY = 'webpdfviewer.position';
+const DB_VERSION = 3;
+const ST_SLOTS = 'slots'; // タブ表示: 0..n-1 → { name, title, blob }、'meta' → { count, mode }
+const ST_FOLDERS = 'folders'; // フォルダ表示: id → { id, name, order }
+const ST_FILES = 'libfiles'; // id → { id, folderId, name, title, size, pages, thumb, added }
+const ST_BLOBS = 'libblobs'; // id → Blob（PDF 本体）
+const ST_TEXT = 'libtext'; // id → { id, pages: [ページごとの本文] }（検索用）
+const META_KEY = 'meta';
+
+const POS_KEY = 'webpdfviewer.position'; // タブ表示の前回位置
+const LIB_POS_KEY = 'webpdfviewer.libposition'; // フォルダ表示の前回位置
 const MAX_CANVAS_PIXELS = 4096 * 4096; // iPad のキャンバスメモリ制限対策
 const MAX_DPR = 2;
 const TABS_PER_ROW = 3; // これを超えるとタブを複数段に積む
+const THUMB_WIDTH = 360;
+const MAX_INDEX_PAGES = 1000; // 本文検索用に読み取る最大ページ数
 
 const $ = (sel) => document.querySelector(sel);
 
 const state = {
   config: null,
-  count: 2, // 表示するファイル数
-  slots: [], // { name, title, blob } | null
+  mode: 'tabs', // 'tabs' | 'library'
+  count: 2, // タブ表示のファイル数
+  slots: [], // タブ表示: { name, title, blob } | null
+  views: [], // 現在ビューアに表示しているファイル
   active: 0,
   docs: [], // DocView
   tabs: [], // タブ要素
+  lib: { folders: [], files: [], folderId: null, fileId: null, query: '', texts: null, gridScroll: 0 },
   adminOpen: false,
   positionReady: false,
 };
+
+const naturalCompare = (a, b) => a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' });
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+const libraryVisible = () => !$('#library').hidden;
 
 /* ===================================================================
  * 来場者向けの操作制限
  * =================================================================== */
 function installLockdown() {
   const prevent = (e) => e.preventDefault();
+  const editable = (e) => !!e.target?.closest?.('input, textarea'); // 検索欄などの入力は許可
 
   // ピンチズーム (iOS Safari 独自イベント)
   document.addEventListener('gesturestart', prevent, { passive: false });
@@ -54,7 +72,7 @@ function installLockdown() {
   // 長押しメニュー・選択・ドラッグ・コピー・印刷
   for (const type of ['contextmenu', 'selectstart', 'dragstart', 'copy', 'cut', 'paste', 'beforeprint']) {
     document.addEventListener(type, (e) => {
-      if (!state.adminOpen) e.preventDefault();
+      if (!state.adminOpen && !editable(e)) e.preventDefault();
     }, { passive: false });
   }
 
@@ -65,7 +83,7 @@ function installLockdown() {
 
   // 外付けキーボードのショートカット（ズーム・保存・印刷・検索など）
   document.addEventListener('keydown', (e) => {
-    if (state.adminOpen) return;
+    if (state.adminOpen || editable(e)) return;
     const allowed = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' '];
     if (e.metaKey || e.ctrlKey || e.altKey || !allowed.includes(e.key)) e.preventDefault();
   });
@@ -157,12 +175,12 @@ class DocView {
     return Math.abs(this.index - state.active) <= 1;
   }
 
-  async load(slot) {
+  async load(blob) {
     const token = ++this.token;
     this.clear();
-    if (!slot || !slot.blob) return;
+    if (!blob) return;
 
-    const data = new Uint8Array(await slot.blob.arrayBuffer());
+    const data = new Uint8Array(await blob.arrayBuffer());
     const pdf = await pdfjsLib.getDocument({
       data,
       isEvalSupported: false,
@@ -263,6 +281,11 @@ class DocView {
     return found;
   }
 
+  scrollRatio() {
+    const h = this.viewer.scrollHeight;
+    return h > 0 ? this.viewer.scrollTop / h : 0;
+  }
+
   clear() {
     this.renderObserver.disconnect();
     this.releaseObserver.disconnect();
@@ -290,7 +313,7 @@ class DocView {
     const w = this.targetWidth();
     if (!this.pages.length) { this.width = w; return; }
     // 幅変更時はスクロール位置を比率で維持
-    const ratio = this.viewer.scrollHeight > 0 ? this.viewer.scrollTop / this.viewer.scrollHeight : 0;
+    const ratio = this.scrollRatio();
     this.width = w;
     for (const p of this.pages) {
       p.el.style.width = `${w}px`;
@@ -372,39 +395,56 @@ function showMessage(text) {
  * =================================================================== */
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const name of [ST_SLOTS, ST_FOLDERS, ST_FILES, ST_BLOBS, ST_TEXT]) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+      }
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function dbRun(mode, fn) {
+async function dbRun(store, mode, fn) {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(DB_STORE, mode);
-    const req = fn(tx.objectStore(DB_STORE));
+    const tx = db.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
     tx.oncomplete = () => { db.close(); resolve(req?.result); };
     tx.onerror = () => { db.close(); reject(tx.error); };
     tx.onabort = () => { db.close(); reject(tx.error); };
   });
 }
 
-const dbGet = (key) => dbRun('readonly', (s) => s.get(key));
-const dbPut = (key, val) => dbRun('readwrite', (s) => s.put(val, key));
-const dbDelete = (key) => dbRun('readwrite', (s) => s.delete(key));
+const idb = {
+  get: (store, key) => dbRun(store, 'readonly', (s) => s.get(key)),
+  put: (store, key, val) => dbRun(store, 'readwrite', (s) => s.put(val, key)),
+  del: (store, key) => dbRun(store, 'readwrite', (s) => s.delete(key)),
+  all: (store) => dbRun(store, 'readonly', (s) => s.getAll()),
+};
+
+/* iOS の IndexedDB で File を直接保存すると失敗することがあるため ArrayBuffer 経由で Blob 化 */
+const toStorableBlob = async (blob) => new Blob([await blob.arrayBuffer()], { type: 'application/pdf' });
 
 const maxFiles = () => Math.max(1, Number(state.config.maxFiles) || 8);
 const clampCount = (n) => Math.min(maxFiles(), Math.max(1, Math.floor(Number(n)) || 1));
 
-async function restoreSlots() {
+async function loadMeta() {
   let meta = null;
-  try { meta = await dbGet(META_KEY); } catch (e) { console.error(e); }
+  try { meta = await idb.get(ST_SLOTS, META_KEY); } catch (e) { console.error(e); }
   state.count = clampCount(meta?.count ?? state.config.defaultFileCount ?? 2);
+  state.mode = (meta?.mode ?? state.config.defaultMode) === 'library' ? 'library' : 'tabs';
+}
+
+const saveMeta = () => idb.put(ST_SLOTS, META_KEY, { count: state.count, mode: state.mode });
+
+async function restoreSlots() {
   state.slots = [];
   for (let i = 0; i < state.count; i++) {
     let s = null;
-    try { s = (await dbGet(i)) || null; } catch (e) { console.error(e); }
+    try { s = (await idb.get(ST_SLOTS, i)) || null; } catch (e) { console.error(e); }
     state.slots.push(s);
   }
 }
@@ -412,14 +452,22 @@ async function restoreSlots() {
 /* ===================================================================
  * タブとビューアの生成
  * =================================================================== */
-function buildViews() {
-  const n = state.count;
+function clearViews() {
+  for (const d of state.docs) d.destroy();
+  state.docs = [];
+  state.tabs = [];
+  state.views = [];
+  $('#tabs').innerHTML = '';
+  $('#track').innerHTML = '';
+  updatePageInfo();
+}
+
+function buildViews(views) {
+  clearViews();
+  state.views = views;
+  const n = Math.max(1, views.length);
   const tabsEl = $('#tabs');
   const track = $('#track');
-
-  for (const d of state.docs) d.destroy();
-  tabsEl.innerHTML = '';
-  track.innerHTML = '';
 
   // 1 段に最大 3 つ。4 つ以上は段数を増やし、各段の数をなるべく揃える
   const rows = Math.ceil(n / TABS_PER_ROW);
@@ -427,14 +475,13 @@ function buildViews() {
   tabsEl.style.setProperty('--cols', cols);
   document.documentElement.style.setProperty('--count', n);
 
-  state.tabs = [];
-  state.docs = [];
   for (let i = 0; i < n; i++) {
     const tab = document.createElement('button');
     tab.className = 'tab';
     tab.setAttribute('role', 'tab');
     const title = document.createElement('span');
     title.className = 'tab-title';
+    title.textContent = views[i] ? views[i].title : '（未設定）';
     tab.appendChild(title);
     tab.addEventListener('click', () => setActive(i));
     tabsEl.appendChild(tab);
@@ -451,8 +498,26 @@ function buildViews() {
   if (state.active >= n) state.active = 0;
 }
 
+/* views: [{ name, title, blob } | null] を表示 */
+async function loadViews(views) {
+  closeToc();
+  buildViews(views);
+  showMessage('読み込み中…');
+  const errors = [];
+  await Promise.all(views.map(async (v, i) => {
+    try {
+      await state.docs[i].load(v?.blob);
+    } catch (err) {
+      console.error(err);
+      errors.push(`${v?.name ?? ''} を表示できません`);
+    }
+  }));
+  showMessage(errors.join('\n'));
+  setActive(state.active);
+}
+
 function setActive(i) {
-  const n = state.count;
+  const n = Math.max(1, state.docs.length);
   i = Math.min(n - 1, Math.max(0, i));
   state.active = i;
   state.tabs.forEach((t, k) => {
@@ -469,27 +534,34 @@ function setActive(i) {
 }
 
 /* ===================================================================
- * 前回の表示位置（タブ・スクロール）を保存・復元
+ * 前回の表示位置を保存・復元
  * =================================================================== */
 let saveTimer = 0;
 function savePosition() {
   if (!state.positionReady || state.config.restoreLastPosition === false) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const scroll = state.docs.map((d) => {
-      const h = d.viewer.scrollHeight;
-      return h > 0 ? d.viewer.scrollTop / h : 0;
-    });
-    const names = state.slots.map((s) => s?.name ?? null);
-    try { localStorage.setItem(POS_KEY, JSON.stringify({ active: state.active, scroll, names })); } catch (_) { /* noop */ }
+    try {
+      if (state.mode === 'tabs') {
+        const scroll = state.docs.map((d) => d.scrollRatio());
+        const names = state.slots.map((s) => s?.name ?? null);
+        localStorage.setItem(POS_KEY, JSON.stringify({ active: state.active, scroll, names }));
+      } else {
+        const { folderId, fileId } = state.lib;
+        const scroll = fileId && state.docs[0] ? state.docs[0].scrollRatio() : 0;
+        localStorage.setItem(LIB_POS_KEY, JSON.stringify({ folderId, fileId, scroll }));
+      }
+    } catch (_) { /* noop */ }
   }, 300);
 }
 
-function restorePosition() {
-  state.positionReady = true;
-  if (state.config.restoreLastPosition === false) return;
-  let pos = null;
-  try { pos = JSON.parse(localStorage.getItem(POS_KEY)); } catch (_) { /* noop */ }
+function readPosition(key) {
+  if (state.config.restoreLastPosition === false) return null;
+  try { return JSON.parse(localStorage.getItem(key)); } catch (_) { return null; }
+}
+
+function restoreTabsPosition() {
+  const pos = readPosition(POS_KEY);
   if (!pos) return;
   state.docs.forEach((d, i) => {
     // 同じファイルのときだけスクロール位置を戻す
@@ -498,6 +570,18 @@ function restorePosition() {
     }
   });
   setActive(Number.isInteger(pos.active) ? pos.active : 0);
+}
+
+async function restoreLibraryPosition() {
+  const pos = readPosition(LIB_POS_KEY);
+  const file = pos?.fileId && state.lib.files.find((f) => f.id === pos.fileId);
+  if (file) {
+    await openLibFile(file.id);
+    const d = state.docs[0];
+    if (d && pos.scroll > 0) d.viewer.scrollTop = pos.scroll * d.viewer.scrollHeight;
+    return;
+  }
+  await showLibrary(pos?.folderId ?? null);
 }
 
 /* ===================================================================
@@ -509,7 +593,7 @@ function updatePageInfo() {
   pageInfoRaf = requestAnimationFrame(() => {
     const doc = state.docs[state.active];
     const info = $('#page-info');
-    const hasPages = !!doc && doc.pages.length > 0;
+    const hasPages = !!doc && doc.pages.length > 0 && !libraryVisible();
     info.hidden = !hasPages;
     $('#toc-btn').hidden = !(hasPages && doc.outline.length && state.config.showOutline !== false);
     if (!hasPages) return;
@@ -520,7 +604,7 @@ function updatePageInfo() {
 }
 
 /* ===================================================================
- * 横スワイプでファイルを移動
+ * 横スワイプでファイルを移動（タブ表示）
  * =================================================================== */
 function setupSwipe() {
   const area = $('#viewers');
@@ -534,7 +618,7 @@ function setupSwipe() {
 
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (e.target.closest('#toc-btn')) return;
+    if (e.target.closest('#toc-btn') || libraryVisible() || state.docs.length < 2) return;
     id = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
@@ -559,7 +643,7 @@ function setupSwipe() {
     dx = mx;
     const w = area.clientWidth;
     // 端では抵抗をつける
-    const atEdge = (state.active === 0 && dx > 0) || (state.active === state.count - 1 && dx < 0);
+    const atEdge = (state.active === 0 && dx > 0) || (state.active === state.docs.length - 1 && dx < 0);
     const off = atEdge ? dx / 4 : dx;
     track.style.transform = `translate3d(${-state.active * w + off}px, 0, 0)`;
   });
@@ -581,7 +665,7 @@ function setupSwipe() {
 
   // 外付けキーボードの左右キー
   document.addEventListener('keydown', (e) => {
-    if (state.adminOpen) return;
+    if (state.adminOpen || state.mode !== 'tabs') return;
     if (e.key === 'ArrowLeft') setActive(state.active - 1);
     else if (e.key === 'ArrowRight') setActive(state.active + 1);
   });
@@ -614,7 +698,7 @@ function openToc() {
     });
     list.appendChild(li);
   }
-  $('#toc-title').textContent = state.tabs[state.active].textContent.replace(/\n/g, ' ');
+  $('#toc-title').textContent = (state.views[state.active]?.title ?? '目次').replace(/\n/g, ' ');
   $('#toc').hidden = false;
   if (curEl) curEl.scrollIntoView({ block: 'center' });
 }
@@ -624,28 +708,292 @@ function closeToc() {
 }
 
 /* ===================================================================
- * 読み込み
+ * フォルダ表示（来場者画面）: 上部タブでフォルダ切替 + 検索
  * =================================================================== */
-async function loadSelection() {
-  closeToc();
-  buildViews();
-  showMessage('読み込み中…');
-  const errors = [];
-  await Promise.all(state.slots.map(async (slot, i) => {
-    state.tabs[i].querySelector('.tab-title').textContent = slot ? slot.title : '（未設定）';
-    try {
-      await state.docs[i].load(slot);
-    } catch (err) {
-      console.error(err);
-      errors.push(`${slot?.name ?? ''} を表示できません`);
-    }
-  }));
-  if (!state.slots.some(Boolean)) {
-    showMessage('PDF が未設定です。\n管理者メニューから PDF を選択してください。');
-  } else {
-    showMessage(errors.length ? errors.join('\n') : '');
+async function refreshLibrary() {
+  try {
+    state.lib.folders = (await idb.all(ST_FOLDERS)).sort((a, b) => a.order - b.order);
+    const order = new Map(state.lib.folders.map((f, i) => [f.id, i]));
+    state.lib.files = (await idb.all(ST_FILES)).sort((a, b) =>
+      (order.get(a.folderId) ?? 0) - (order.get(b.folderId) ?? 0) || naturalCompare(a.title, b.title));
+  } catch (e) {
+    console.error(e);
+    state.lib.folders = [];
+    state.lib.files = [];
   }
-  setActive(state.active);
+  state.lib.texts = null; // 検索用本文は必要になったら読み込む
+}
+
+const filesIn = (folderId) => state.lib.files.filter((f) => f.folderId === folderId);
+const firstFolderId = () => state.lib.folders[0]?.id ?? null;
+const folderName = (id) => state.lib.folders.find((f) => f.id === id)?.name ?? '';
+
+/* ---- 検索用の文字列処理 ---- */
+// 全角半角を統一し、空白を整理（日本語の文字間に入る余分な空白は除去）
+const cleanText = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, ' ')
+  .replace(/([^\x00-\x7F]) (?=[^\x00-\x7F])/g, '$1').trim();
+// 大文字小文字・カタカナひらがなを区別しない比較用（文字位置は cleanText と一致）
+function fold(s) {
+  let out = '';
+  for (const ch of s) {
+    let c = ch.toLowerCase();
+    if (c.length !== ch.length) c = ch;
+    const code = c.charCodeAt(0);
+    if (code >= 0x30a1 && code <= 0x30f6) c = String.fromCharCode(code - 0x60);
+    out += c;
+  }
+  return out;
+}
+
+async function loadTexts() {
+  if (state.lib.texts) return state.lib.texts;
+  const map = new Map();
+  try {
+    for (const t of await idb.all(ST_TEXT)) {
+      if (t?.id && Array.isArray(t.pages)) map.set(t.id, { pages: t.pages, folded: t.pages.map(fold) });
+    }
+  } catch (e) { console.error(e); }
+  state.lib.texts = map;
+  return map;
+}
+
+async function searchLibrary(query) {
+  const q = cleanText(query);
+  const fq = fold(q);
+  const texts = await loadTexts();
+  const titleHits = [];
+  const bodyHits = [];
+  for (const file of state.lib.files) {
+    if (fold(cleanText(`${file.title} ${file.name}`)).includes(fq)) {
+      titleHits.push({ file });
+      continue;
+    }
+    const t = texts.get(file.id);
+    if (!t) continue;
+    let first = -1;
+    let n = 0;
+    t.folded.forEach((pg, i) => {
+      if (pg.includes(fq)) { n++; if (first < 0) first = i; }
+    });
+    if (first < 0) continue;
+    const idx = t.folded[first].indexOf(fq);
+    const src = t.pages[first];
+    const from = Math.max(0, idx - 24);
+    const to = Math.min(src.length, idx + fq.length + 40);
+    bodyHits.push({
+      file,
+      page: first,
+      hits: n,
+      snippet: {
+        before: (from > 0 ? '…' : '') + src.slice(from, idx),
+        match: src.slice(idx, idx + fq.length),
+        after: src.slice(idx + fq.length, to) + (to < src.length ? '…' : ''),
+      },
+    });
+  }
+  return [...titleHits, ...bodyHits];
+}
+
+/* ---- サムネイル ---- */
+let thumbUrls = [];
+function revokeThumbs() {
+  for (const u of thumbUrls) URL.revokeObjectURL(u);
+  thumbUrls = [];
+}
+function thumbUrl(blob) {
+  const u = URL.createObjectURL(blob);
+  thumbUrls.push(u);
+  return u;
+}
+
+/* ---- フォルダタブ ---- */
+function buildLibTabs() {
+  const el = $('#libtabs');
+  el.innerHTML = '';
+  const n = state.lib.folders.length;
+  el.hidden = n === 0;
+  if (!n) return;
+  const rows = Math.ceil(n / TABS_PER_ROW);
+  el.style.setProperty('--cols', Math.ceil(n / rows));
+  for (const folder of state.lib.folders) {
+    const tab = document.createElement('button');
+    tab.className = 'tab';
+    tab.setAttribute('role', 'tab');
+    tab.dataset.id = folder.id;
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = folder.name;
+    tab.appendChild(title);
+    tab.addEventListener('click', () => {
+      setQuery('');
+      showLibrary(folder.id);
+    });
+    el.appendChild(tab);
+  }
+}
+
+function markLibTabs() {
+  // 検索中は全フォルダが対象なのでタブの選択表示を外す
+  for (const t of $('#libtabs').children) {
+    t.classList.toggle('active', !state.lib.query && t.dataset.id === state.lib.folderId);
+  }
+}
+
+function setQuery(q) {
+  state.lib.query = q;
+  $('#lib-search').value = q;
+}
+
+function fileCard({ file, page, hits, snippet }, searching) {
+  const card = document.createElement('button');
+  card.className = 'lib-card';
+  const thumb = document.createElement('div');
+  thumb.className = 'thumb';
+  if (file.thumb) {
+    const img = document.createElement('img');
+    img.src = thumbUrl(file.thumb);
+    img.alt = '';
+    thumb.appendChild(img);
+  }
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = file.title;
+  const sub = document.createElement('div');
+  sub.className = 'sub';
+  if (searching) {
+    let head = folderName(file.folderId);
+    if (page != null) head += ` · p.${page + 1}${hits > 1 ? ` ほか ${hits - 1} ページ` : ''}`;
+    sub.append(head);
+    if (snippet) {
+      const mark = document.createElement('mark');
+      mark.textContent = snippet.match;
+      sub.append(document.createElement('br'), snippet.before, mark, snippet.after);
+    }
+  } else if (file.pages) {
+    sub.textContent = `${file.pages} ページ`;
+  }
+  card.append(thumb, name, sub);
+  card.addEventListener('click', () => openLibFile(file.id, page ?? null));
+  return card;
+}
+
+let gridToken = 0;
+async function renderLibGrid() {
+  const token = ++gridToken;
+  const grid = $('#lib-grid');
+  const count = $('#lib-count');
+  const search = $('#lib-search');
+  markLibTabs();
+
+  if (!state.lib.folders.length) {
+    revokeThumbs();
+    search.hidden = true;
+    count.textContent = '';
+    grid.innerHTML = '<div class="lib-empty">PDF が未登録です。<br>管理者メニューからフォルダと PDF を追加してください。</div>';
+    return;
+  }
+  search.hidden = false;
+
+  const searching = !!cleanText(state.lib.query);
+  const items = searching
+    ? await searchLibrary(state.lib.query)
+    : filesIn(state.lib.folderId).map((file) => ({ file }));
+  if (token !== gridToken) return;
+
+  revokeThumbs();
+  grid.innerHTML = '';
+  count.textContent = searching ? `全フォルダの検索結果 ${items.length} 件` : '';
+  for (const it of items) grid.appendChild(fileCard(it, searching));
+  if (!items.length) {
+    grid.innerHTML = `<div class="lib-empty">${searching ? '見つかりませんでした。' : 'このフォルダには PDF がありません。'}</div>`;
+  }
+}
+
+/* 一覧画面を表示（keepScroll: 閲覧から戻ったときに位置を保つ） */
+async function showLibrary(folderId, keepScroll = false) {
+  closeToc();
+  clearViews(); // 開いていた PDF のメモリを解放
+  const valid = state.lib.folders.some((f) => f.id === folderId);
+  state.lib.folderId = valid ? folderId : firstFolderId();
+  state.lib.fileId = null;
+  $('#libbar').hidden = true;
+  buildLibTabs();
+  $('#library').hidden = false;
+  showMessage('');
+  await renderLibGrid();
+  $('#library').scrollTop = keepScroll ? state.lib.gridScroll : 0;
+  updatePageInfo();
+  savePosition();
+}
+
+async function openLibFile(fileId, page = null) {
+  const file = state.lib.files.find((f) => f.id === fileId);
+  if (!file) return;
+  let blob = null;
+  try { blob = await idb.get(ST_BLOBS, fileId); } catch (e) { console.error(e); }
+  if (!blob) { showMessage(`${file.name} を読み込めません`); return; }
+  $('#lib-search').blur();
+  state.lib.gridScroll = $('#library').scrollTop;
+  if (!state.lib.query) state.lib.folderId = file.folderId;
+  state.lib.fileId = fileId;
+  revokeThumbs();
+  $('#library').hidden = true;
+  $('#libtabs').hidden = true;
+  $('#libbar').hidden = false;
+  $('#lib-title').textContent = file.title;
+  state.active = 0;
+  await loadViews([{ name: file.name, title: file.title, blob }]);
+  // 検索でヒットしたページから表示
+  const d = state.docs[0];
+  if (page != null && d?.pages[page]) d.viewer.scrollTop = Math.max(0, d.pages[page].el.offsetTop - 8);
+}
+
+function libraryBack() {
+  if (state.lib.fileId) showLibrary(state.lib.folderId, true);
+}
+
+function setupLibrarySearch() {
+  const input = $('#lib-search');
+  let timer = 0;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state.lib.query = input.value;
+      $('#library').scrollTop = 0;
+      renderLibGrid();
+    }, 200);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur(); // キーボードを閉じる
+  });
+}
+
+/* ===================================================================
+ * モードの開始
+ * =================================================================== */
+async function startMode() {
+  state.positionReady = false;
+  closeToc();
+  showMessage('');
+  const tabsMode = state.mode === 'tabs';
+  $('#tabs').hidden = !tabsMode;
+  $('#libbar').hidden = true;
+  $('#libtabs').hidden = true;
+  $('#library').hidden = true;
+
+  if (tabsMode) {
+    await restoreSlots();
+    state.active = 0;
+    await loadViews(state.slots);
+    if (!state.slots.some(Boolean)) showMessage('PDF が未設定です。\n管理者メニューから PDF を選択してください。');
+    restoreTabsPosition();
+  } else {
+    clearViews();
+    setQuery('');
+    await refreshLibrary();
+    await restoreLibraryPosition();
+  }
+  state.positionReady = true;
 }
 
 /* ===================================================================
@@ -658,8 +1006,14 @@ function setupIdleReset() {
   const reset = () => {
     if (state.adminOpen) return arm();
     closeToc();
-    for (const d of state.docs) d.viewer.scrollTo({ top: 0 });
-    setActive(0);
+    if (state.mode === 'tabs') {
+      for (const d of state.docs) d.viewer.scrollTo({ top: 0 });
+      setActive(0);
+    } else if (state.lib.fileId || state.lib.query || state.lib.folderId !== firstFolderId()) {
+      $('#lib-search').blur();
+      setQuery('');
+      showLibrary(firstFolderId());
+    }
   };
   const arm = () => { clearTimeout(timer); timer = setTimeout(reset, sec * 1000); };
   for (const type of ['touchstart', 'pointerdown', 'wheel', 'keydown']) {
@@ -677,7 +1031,39 @@ async function sha256Hex(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const sizeText = (blob) => `${(blob.size / 1024 / 1024).toFixed(1)} MB`;
+const sizeText = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/* 1 ページ目のサムネイル・ページ数・検索用本文 */
+async function analyzePdf(buf, onPage) {
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)), isEvalSupported: false }).promise;
+  try {
+    const page = await pdf.getPage(1);
+    const vp1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: THUMB_WIDTH / vp1.width });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width);
+    canvas.height = Math.floor(vp.height);
+    await page.render({ canvasContext: canvas.getContext('2d', { alpha: false }), viewport: vp }).promise;
+    const thumb = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
+    canvas.width = 0; canvas.height = 0;
+
+    const texts = [];
+    const n = Math.min(pdf.numPages, MAX_INDEX_PAGES);
+    for (let i = 1; i <= n; i++) {
+      onPage?.(i, n);
+      try {
+        const pg = i === 1 ? page : await pdf.getPage(i);
+        const tc = await pg.getTextContent();
+        texts.push(cleanText(tc.items.map((it) => (it.str ?? '') + (it.hasEOL ? ' ' : '')).join('')));
+      } catch (_) {
+        texts.push('');
+      }
+    }
+    return { thumb, pages: pdf.numPages, texts };
+  } finally {
+    pdf.destroy();
+  }
+}
 
 function setupAdmin() {
   const hotspot = $('#admin-hotspot');
@@ -748,6 +1134,24 @@ function setupAdmin() {
 
   // ---- パネル ----
   const panel = $('#admin-panel');
+  const modeRadios = [...panel.querySelectorAll('input[name=mode]')];
+  const selectedMode = () => modeRadios.find((r) => r.checked)?.value ?? 'tabs';
+  let libChanged = false;
+
+  function showModeSection() {
+    const m = selectedMode();
+    $('#admin-tabs').hidden = m !== 'tabs';
+    $('#admin-library').hidden = m !== 'library';
+    $('#mode-note').textContent = m === 'tabs'
+      ? '選んだ数個のファイルを上部のタブ／横スワイプで切り替えて閲覧します。'
+      : 'フォルダ（例: 年度ごと）に分けた多数の PDF を、上部のフォルダタブと検索から選んで閲覧します。';
+  }
+  modeRadios.forEach((r) => r.addEventListener('change', () => {
+    showModeSection();
+    if (selectedMode() === 'library') renderLibAdmin();
+  }));
+
+  // ---- タブ表示の設定 ----
   const countSel = $('#file-count');
   const slotsEl = $('#slots');
   let pending = []; // パネルで編集中の内容（ファイル数を減らしても保存までは保持）
@@ -778,7 +1182,7 @@ function setupAdmin() {
         <div class="slot-file"></div>
         <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
         <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>`;
-      el.querySelector('.slot-file').textContent = s ? `${s.name}（${sizeText(s.blob)}）` : '未選択';
+      el.querySelector('.slot-file').textContent = s ? `${s.name}（${sizeText(s.blob.size)}）` : '未選択';
       el.querySelector('.slot-title').value = s ? s.title : '';
       el.querySelector('input[type=file]').addEventListener('change', (e) => {
         const f = e.target.files?.[0];
@@ -786,7 +1190,7 @@ function setupAdmin() {
         const title = f.name.replace(/\.pdf$/i, '');
         // File は一時参照のため Blob にコピーして保持
         pending[i] = { name: f.name, title, blob: new Blob([f], { type: 'application/pdf' }) };
-        el.querySelector('.slot-file').textContent = `${f.name}（${sizeText(f)}）`;
+        el.querySelector('.slot-file').textContent = `${f.name}（${sizeText(f.size)}）`;
         el.querySelector('.slot-title').value = title;
       });
       slotsEl.appendChild(el);
@@ -798,31 +1202,7 @@ function setupAdmin() {
     renderSlots();
   });
 
-  function updateStatus() {
-    const lines = [
-      `表示モード: ${isStandalone() ? 'ホーム画面アプリ' : 'ブラウザ'}${fsElement() ? '（全画面）' : ''}`,
-      `保存済み PDF: ${state.slots.filter(Boolean).length} / ${state.count}`,
-      `自動リセット: ${Number(state.config.idleResetSeconds) > 0 ? `${state.config.idleResetSeconds} 秒` : '無効'}`,
-      `オフラインキャッシュ: ${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '有効' : '未有効'}`,
-    ];
-    $('#status').textContent = lines.join('\n');
-  }
-
-  function openPanel() {
-    state.adminOpen = true;
-    pending = state.slots.map((s) => (s ? { ...s } : null));
-    countSel.value = String(state.count);
-    renderSlots();
-    updateStatus();
-    panel.hidden = false;
-  }
-  function closePanel() {
-    panel.hidden = true;
-    state.adminOpen = false;
-    state.refreshFullscreenOverlay();
-  }
-
-  $('#btn-apply').addEventListener('click', async () => {
+  async function saveTabs() {
     collectTitles();
     const n = clampCount(countSel.value);
     const next = [];
@@ -830,27 +1210,255 @@ function setupAdmin() {
       const s = pending[i];
       next.push(s ? { ...s, title: s.title.trim() || s.name.replace(/\.pdf$/i, '') } : null);
     }
-    try {
-      for (let i = 0; i < maxFiles(); i++) {
-        if (next[i]) {
-          // Blob を ArrayBuffer 経由で保存（iOS の IndexedDB Blob 不具合対策）
-          const buf = await next[i].blob.arrayBuffer();
-          await dbPut(i, { name: next[i].name, title: next[i].title, blob: new Blob([buf], { type: 'application/pdf' }) });
-        } else {
-          await dbDelete(i); // 使わない枠は削除して容量を空ける
-        }
+    for (let i = 0; i < maxFiles(); i++) {
+      if (next[i]) {
+        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, blob: await toStorableBlob(next[i].blob) });
+      } else {
+        await idb.del(ST_SLOTS, i); // 使わない枠は削除して容量を空ける
       }
-      await dbPut(META_KEY, { count: n });
+    }
+    state.count = n;
+  }
+
+  // ---- フォルダ表示の設定（変更はすぐ保存） ----
+  const libAdmin = $('#lib-admin');
+  let adminThumbUrls = [];
+
+  async function updateUsage() {
+    const el = $('#lib-usage');
+    const total = state.lib.files.reduce((a, f) => a + (f.size || 0), 0);
+    let text = `フォルダ ${state.lib.folders.length} 個 / PDF ${state.lib.files.length} 件（${sizeText(total)}）`;
+    try {
+      const est = await navigator.storage?.estimate?.();
+      if (est?.quota) text += `\n端末の使用量: ${sizeText(est.usage)} / 上限 ${sizeText(est.quota)}`;
+    } catch (_) { /* noop */ }
+    el.textContent = text;
+  }
+
+  function smallBtn(label, onClick, cls = '') {
+    const b = document.createElement('button');
+    b.className = `small-btn ${cls}`.trim();
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  async function renderLibAdmin() {
+    await refreshLibrary();
+    for (const u of adminThumbUrls) URL.revokeObjectURL(u);
+    adminThumbUrls = [];
+    libAdmin.innerHTML = '';
+    const folders = state.lib.folders;
+    folders.forEach((folder, idx) => {
+      const box = document.createElement('div');
+      box.className = 'lib-folder';
+
+      const head = document.createElement('div');
+      head.className = 'lib-folder-head';
+      const nameInput = document.createElement('input');
+      nameInput.className = 'lib-folder-name';
+      nameInput.value = folder.name;
+      nameInput.addEventListener('change', async () => {
+        const name = nameInput.value.trim();
+        if (!name) { nameInput.value = folder.name; return; }
+        await idb.put(ST_FOLDERS, folder.id, { ...folder, name });
+        libChanged = true;
+        await renderLibAdmin();
+      });
+      head.append(
+        nameInput,
+        smallBtn('↑', () => moveFolder(idx, -1)),
+        smallBtn('↓', () => moveFolder(idx, 1)),
+      );
+
+      const tools = document.createElement('div');
+      tools.className = 'lib-folder-tools';
+      const addLabel = document.createElement('label');
+      addLabel.className = 'small-btn';
+      addLabel.textContent = 'PDF を追加';
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'application/pdf,.pdf';
+      input.multiple = true;
+      input.hidden = true;
+      addLabel.appendChild(input);
+      const prog = document.createElement('span');
+      prog.className = 'lib-progress';
+      input.addEventListener('change', () => importFiles(folder, [...input.files], prog));
+      const spacer = document.createElement('span');
+      spacer.style.flex = '1';
+      tools.append(addLabel, prog, spacer, smallBtn('フォルダを削除', () => deleteFolder(folder), 'danger'));
+
+      box.append(head, tools);
+
+      for (const file of filesIn(folder.id)) {
+        const row = document.createElement('div');
+        row.className = 'lib-file';
+        const img = document.createElement('img');
+        img.alt = '';
+        if (file.thumb) {
+          const u = URL.createObjectURL(file.thumb);
+          adminThumbUrls.push(u);
+          img.src = u;
+        }
+        const title = document.createElement('textarea');
+        title.className = 'lib-file-title';
+        title.rows = 1;
+        title.value = file.title;
+        title.addEventListener('change', async () => {
+          const t = title.value.trim() || file.name.replace(/\.pdf$/i, '');
+          await idb.put(ST_FILES, file.id, { ...file, title: t });
+          libChanged = true;
+          await refreshLibrary();
+        });
+        row.append(img, title, smallBtn('削除', () => deleteFile(file), 'danger'));
+        box.appendChild(row);
+      }
+      libAdmin.appendChild(box);
+    });
+    if (!folders.length) libAdmin.innerHTML = '<p class="note">まだフォルダがありません。</p>';
+    updateUsage();
+  }
+
+  async function moveFolder(idx, dir) {
+    const folders = state.lib.folders;
+    const j = idx + dir;
+    if (j < 0 || j >= folders.length) return;
+    [folders[idx], folders[j]] = [folders[j], folders[idx]];
+    for (let k = 0; k < folders.length; k++) await idb.put(ST_FOLDERS, folders[k].id, { ...folders[k], order: k });
+    libChanged = true;
+    await renderLibAdmin();
+  }
+
+  async function deleteFolder(folder) {
+    const files = filesIn(folder.id);
+    if (!confirm(`フォルダ「${folder.name}」と中の PDF ${files.length} 件を削除しますか？`)) return;
+    for (const f of files) {
+      await idb.del(ST_BLOBS, f.id);
+      await idb.del(ST_TEXT, f.id);
+      await idb.del(ST_FILES, f.id);
+    }
+    await idb.del(ST_FOLDERS, folder.id);
+    libChanged = true;
+    await renderLibAdmin();
+  }
+
+  async function deleteFile(file) {
+    if (!confirm(`「${file.title}」を削除しますか？`)) return;
+    await idb.del(ST_BLOBS, file.id);
+    await idb.del(ST_TEXT, file.id);
+    await idb.del(ST_FILES, file.id);
+    libChanged = true;
+    await renderLibAdmin();
+  }
+
+  async function importFiles(folder, files, prog) {
+    const pdfs = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+    const failed = [];
+    for (let i = 0; i < pdfs.length; i++) {
+      const f = pdfs[i];
+      prog.textContent = `追加中… ${i + 1} / ${pdfs.length}`;
+      try {
+        const buf = await f.arrayBuffer();
+        let info = { thumb: null, pages: 0, texts: [] };
+        try {
+          info = await analyzePdf(buf, (pg, total) => {
+            if (total >= 20) prog.textContent = `追加中… ${i + 1} / ${pdfs.length}（本文読み取り ${pg} / ${total} ページ）`;
+          });
+        } catch (e) { console.warn('PDF の解析に失敗', f.name, e); }
+        const id = newId();
+        await idb.put(ST_BLOBS, id, new Blob([buf], { type: 'application/pdf' }));
+        await idb.put(ST_TEXT, id, { id, pages: info.texts });
+        await idb.put(ST_FILES, id, {
+          id,
+          folderId: folder.id,
+          name: f.name,
+          title: f.name.replace(/\.pdf$/i, ''),
+          size: f.size,
+          pages: info.pages,
+          thumb: info.thumb,
+          added: Date.now(),
+        });
+        libChanged = true;
+      } catch (e) {
+        console.error(e);
+        failed.push(f.name);
+      }
+    }
+    prog.textContent = '';
+    if (failed.length) alert(`追加できなかったファイル:\n${failed.join('\n')}\n端末の空き容量を確認してください。`);
+    await renderLibAdmin();
+  }
+
+  $('#btn-add-folder').addEventListener('click', async () => {
+    const input = $('#new-folder');
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    const order = state.lib.folders.reduce((m, f) => Math.max(m, f.order), -1) + 1;
+    const id = newId();
+    await idb.put(ST_FOLDERS, id, { id, name, order });
+    input.value = '';
+    libChanged = true;
+    await renderLibAdmin();
+  });
+
+  // ---- 共通 ----
+  function updateStatus() {
+    const lines = [
+      `表示モード: ${isStandalone() ? 'ホーム画面アプリ' : 'ブラウザ'}${fsElement() ? '（全画面）' : ''}`,
+      state.mode === 'tabs'
+        ? `タブ表示: 保存済み PDF ${state.slots.filter(Boolean).length} / ${state.count}`
+        : `フォルダ表示: フォルダ ${state.lib.folders.length} 個 / PDF ${state.lib.files.length} 件`,
+      `自動リセット: ${Number(state.config.idleResetSeconds) > 0 ? `${state.config.idleResetSeconds} 秒` : '無効'}`,
+      `オフラインキャッシュ: ${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '有効' : '未有効'}`,
+    ];
+    $('#status').textContent = lines.join('\n');
+  }
+
+  async function openPanel() {
+    state.adminOpen = true;
+    libChanged = false;
+    modeRadios.forEach((r) => { r.checked = r.value === state.mode; });
+    if (state.mode !== 'tabs') await restoreSlots(); // タブ設定欄用に読み込み
+    pending = state.slots.map((s) => (s ? { ...s } : null));
+    countSel.value = String(state.count);
+    renderSlots();
+    showModeSection();
+    if (state.mode === 'library') await renderLibAdmin();
+    updateStatus();
+    panel.hidden = false;
+  }
+  async function closePanel() {
+    panel.hidden = true;
+    state.adminOpen = false;
+    state.refreshFullscreenOverlay();
+    // フォルダ表示の内容を変えていたら一覧を更新
+    if (libChanged && state.mode === 'library') {
+      libChanged = false;
+      await startMode();
+    }
+  }
+
+  $('#btn-apply').addEventListener('click', async () => {
+    const mode = selectedMode();
+    try {
+      if (mode === 'tabs') await saveTabs();
+      state.mode = mode;
+      await saveMeta();
     } catch (err) {
       console.error(err);
       alert('保存に失敗しました。端末の空き容量を確認してください。');
       return;
     }
-    state.count = n;
-    state.slots = next;
-    closePanel();
-    state.active = 0;
-    await loadSelection();
+    libChanged = false;
+    panel.hidden = true;
+    state.adminOpen = false;
+    state.refreshFullscreenOverlay();
+    // 設定を変えたので前回位置は使わず最初から表示
+    try {
+      localStorage.removeItem(mode === 'tabs' ? POS_KEY : LIB_POS_KEY);
+    } catch (_) { /* noop */ }
+    await startMode();
   });
   $('#btn-fullscreen').addEventListener('click', async () => { await enterFullscreen(); updateStatus(); });
   $('#btn-exit-fullscreen').addEventListener('click', async () => { await exitFullscreen(); updateStatus(); });
@@ -886,6 +1494,7 @@ async function main() {
     idleResetSeconds: 0,
     adminHoldSeconds: 3,
     adminPinSha256: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4', // 1234
+    defaultMode: 'tabs',
     defaultFileCount: 2,
     maxFiles: 8,
     ...state.config,
@@ -894,6 +1503,8 @@ async function main() {
 
   $('#toc-btn').addEventListener('click', openToc);
   $('#toc-backdrop').addEventListener('click', closeToc);
+  $('#lib-back').addEventListener('click', libraryBack);
+  setupLibrarySearch();
   setupSwipe();
 
   let resizeTimer = 0;
@@ -911,9 +1522,8 @@ async function main() {
 
   // ブラウザによる保存データの自動削除を避ける
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-  await restoreSlots();
-  await loadSelection();
-  restorePosition();
+  await loadMeta();
+  await startMode();
 }
 
 main();

@@ -1,5 +1,5 @@
 // オフライン用キャッシュ（アプリ本体のみ。PDF は IndexedDB に保存）
-const CACHE = 'webpdfviewer-v3';
+const CACHE = 'webpdfviewer-v5';
 const ASSETS = [
   './',
   './index.html',

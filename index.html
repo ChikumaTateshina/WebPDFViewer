@@ -16,12 +16,27 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <!-- 来場者用: ファイル切替タブ -->
+  <!-- 来場者用: ファイル切替タブ（タブ表示モード） -->
   <nav id="tabs" role="tablist"></nav>
+
+  <!-- 来場者用: フォルダ切替タブ（フォルダ表示モードの一覧画面） -->
+  <nav id="libtabs" role="tablist" hidden></nav>
+
+  <!-- 来場者用: 見出しと戻るボタン（フォルダ表示モードの閲覧画面） -->
+  <header id="libbar" hidden>
+    <button id="lib-back">‹ 戻る</button>
+    <div id="lib-title"></div>
+  </header>
 
   <!-- 来場者用: PDF 表示領域（縦スクロール／横スワイプで切替）。タブとビューアは app.js で生成 -->
   <main id="viewers">
     <div id="track"></div>
+    <!-- フォルダ表示モードの一覧画面 -->
+    <section id="library" hidden>
+      <input id="lib-search" type="search" placeholder="検索" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false">
+      <div id="lib-count"></div>
+      <div id="lib-grid"></div>
+    </section>
     <button id="toc-btn" hidden>目次</button>
     <div id="page-info" hidden><span id="page-chapter"></span><span id="page-num"></span></div>
   </main>
@@ -66,13 +81,35 @@
       <div class="modal-title">管理者メニュー</div>
 
       <section>
+        <h3>表示モード</h3>
+        <div id="mode-switch">
+          <label><input type="radio" name="mode" value="tabs"> タブ表示</label>
+          <label><input type="radio" name="mode" value="library"> フォルダ表示</label>
+        </div>
+        <p class="note" id="mode-note"></p>
+      </section>
+
+      <!-- タブ表示モードの設定 -->
+      <section id="admin-tabs">
         <h3>表示するファイル</h3>
         <label class="count-row">ファイル数
           <select id="file-count"></select>
         </label>
         <div id="slots"></div>
-        <p class="note">選んだ PDF はこの端末のブラウザ内に保存され、オフラインでも表示できます（サーバーへは送信されません）。</p>
       </section>
+
+      <!-- フォルダ表示モードの設定（変更はすぐ端末に保存） -->
+      <section id="admin-library">
+        <h3>フォルダと PDF</h3>
+        <div class="lib-add">
+          <input id="new-folder" type="text" placeholder="フォルダ名（例: 2024年度）">
+          <button id="btn-add-folder">フォルダを追加</button>
+        </div>
+        <div id="lib-admin"></div>
+        <p class="note" id="lib-usage"></p>
+      </section>
+
+      <p class="note">選んだ PDF はこの端末のブラウザ内に保存され、オフラインでも表示できます（サーバーへは送信されません）。</p>
 
       <section class="buttons">
         <button id="btn-apply" class="primary">保存して表示</button>

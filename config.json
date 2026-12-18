@@ -8,5 +8,6 @@
   "showOutline": true,
   "restoreLastPosition": true,
   "defaultFileCount": 2,
-  "maxFiles": 8
+  "maxFiles": 8,
+  "defaultMode": "tabs"
 }

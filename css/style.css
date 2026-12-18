@@ -44,7 +44,7 @@ button {
 }
 
 /* ---------- タブ ---------- */
-#tabs {
+#tabs, #libtabs {
   position: relative;
   flex: none;
   min-height: calc(var(--tab-height) + var(--safe-top));
@@ -82,6 +82,168 @@ button {
 .tab.active {
   color: #fff;
   border-bottom-color: #fff;
+}
+
+/* ---------- フォルダ表示モード ---------- */
+#libbar {
+  position: relative;
+  flex: none;
+  min-height: calc(var(--tab-height) + var(--safe-top));
+  padding: var(--safe-top) 88px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg);
+  border-bottom: 1px solid #333;
+  z-index: 10;
+}
+
+#lib-back {
+  flex: none;
+  width: 88px;
+  border: none;
+  background: none;
+  color: #ddd;
+  font-size: 17px;
+  padding: 10px 8px;
+  text-align: left;
+}
+
+#lib-back.hide {
+  visibility: hidden;
+}
+
+#lib-title {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 0;
+  margin-right: -88px; /* 戻るボタン分を相殺して中央揃え */
+  padding-right: 88px;
+  text-align: center;
+  font-size: 17px;
+  line-height: 1.35;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+#library {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  background: var(--bg);
+  padding: 20px 20px calc(20px + var(--safe-bottom));
+}
+
+#lib-search {
+  display: block;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto 8px;
+  padding: 10px 14px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #1c1c1c;
+  color: #fff;
+  font: inherit;
+  font-size: 17px; /* 16px 未満だと iOS が自動ズームする */
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+}
+
+#lib-search:focus {
+  outline: none;
+  border-color: #666;
+}
+
+#lib-count {
+  min-height: 20px;
+  margin-bottom: 12px;
+  text-align: center;
+  font-size: 13px;
+  color: #777;
+}
+
+#lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 20px;
+}
+
+.lib-card {
+  display: flex;
+  flex-direction: column;
+  border: none;
+  border-radius: 6px;
+  padding: 0;
+  background: #1c1c1c;
+  color: #ddd;
+  text-align: left;
+  overflow: hidden;
+}
+
+.lib-card:active {
+  background: #2a2a2a;
+}
+
+.lib-card .thumb {
+  aspect-ratio: 3 / 4;
+  width: 100%;
+  background: #262626;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lib-card .thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.lib-card .name {
+  padding: 10px 12px 4px;
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.lib-card .sub {
+  padding: 0 12px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #777;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+.lib-card .sub mark {
+  background: none;
+  color: #fff;
+}
+
+.lib-empty {
+  grid-column: 1 / -1;
+  padding: 40px 0;
+  text-align: center;
+  color: #888;
 }
 
 /* ---------- ビューア ---------- */
@@ -320,7 +482,8 @@ button {
 }
 
 .modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden],
-#toc[hidden], #toc-btn[hidden], #page-info[hidden] {
+#toc[hidden], #toc-btn[hidden], #page-info[hidden],
+#tabs[hidden], #libtabs[hidden], #libbar[hidden], #lib-search[hidden], #library[hidden], .admin-box section[hidden] {
   display: none;
 }
 
@@ -415,6 +578,104 @@ button {
   background: #333;
   color: #fff;
   border: 1px solid #555;
+}
+
+#mode-switch {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-box #mode-switch label {
+  flex: 1;
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: #2c2c2c;
+  justify-content: center;
+}
+
+.lib-add {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lib-add input, .lib-folder-name, .lib-file-title {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 16px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #333;
+  color: #fff;
+  border: 1px solid #555;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.lib-file-title {
+  resize: none;
+}
+
+.admin-box .small-btn, .lib-add button {
+  flex: none;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 8px;
+  background: #3a3a3a;
+  font-size: 15px;
+}
+
+.admin-box .small-btn.danger {
+  color: #f87171;
+}
+
+.lib-folder {
+  padding: 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: #2c2c2c;
+}
+
+.lib-folder-head, .lib-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lib-folder-head {
+  margin-bottom: 8px;
+}
+
+.lib-folder-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.admin-box .lib-folder-tools label.small-btn {
+  margin: 0;
+  font-size: 15px;
+}
+
+.lib-progress {
+  font-size: 13px;
+  color: #aaa;
+}
+
+.lib-file {
+  padding: 6px 0;
+  border-top: 1px solid #383838;
+}
+
+.lib-file img {
+  width: 36px;
+  height: 48px;
+  object-fit: contain;
+  background: #222;
+  flex: none;
 }
 
 .slot {
