@@ -558,7 +558,9 @@ function setActive(i) {
     t.classList.toggle('active', k === i);
     t.setAttribute('aria-selected', String(k === i));
   });
-  $('#track').style.transform = `translate3d(${(-i * 100) / n}%, 0, 0)`;
+  const track = $('#track');
+  if (!navBusy) resetSlideStyle(track); // 中断したスワイプの半透明などを残さない
+  track.style.transform = `translate3d(${(-i * 100) / n}%, 0, 0)`;
   // 遠いファイルの描画を解放し、近いファイルを描画
   for (const d of state.docs) {
     if (d.isNear()) d.renderVisible(); else d.releaseAll();
@@ -645,44 +647,85 @@ function libSiblings() {
   const cur = state.lib.files.find((f) => f.id === state.lib.fileId);
   return cur ? filesIn(cur.folderId) : [];
 }
-const EDGE_WIDTH = 32; // 画面左端からこの幅で始めた右スワイプは「戻る」
+const MIN_FLICK = 60; // 素早く払った判定に必要な最低移動量（px）
+const EDGE_WIDTH = 32; // 画面の左右端からこの幅で始めた内向きのスワイプは「戻る」
 const libFileOpen = () => state.mode === 'library' && !!state.lib.fileId && !libraryVisible();
 const libFileSwipe = () => state.mode === 'library' && !!state.lib.fileId && !libraryVisible() && libSiblings().length > 1;
 
+/* ---- 画面切替アニメーションの共通処理 ----
+   切替は同時に 1 つだけ実行し、終了時は必ず表示状態を元に戻す（白画面・半透明のまま残るのを防ぐ） */
+let navBusy = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function resetSlideStyle(el) {
+  el.classList.remove('dragging');
+  el.style.transition = '';
+  el.style.opacity = '';
+}
+
+/* el を dir 方向へ送り出し → change() → 反対側から戻す */
+async function slideChange(el, dir, change) {
+  if (navBusy) return;
+  navBusy = true;
+  const w = $('#viewers').clientWidth;
+  try {
+    el.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
+    el.style.transform = `translate3d(${-dir * w * 0.5}px, 0, 0)`;
+    el.style.opacity = '0';
+    await sleep(160);
+    await change();
+    el.style.transition = 'none';
+    el.style.transform = `translate3d(${dir * w * 0.3}px, 0, 0)`;
+    void el.offsetWidth; // 反映させてからアニメーション
+    el.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
+    el.style.transform = el === $('#track') ? 'translate3d(0, 0, 0)' : '';
+    el.style.opacity = '';
+    await sleep(200);
+  } catch (e) {
+    console.error(e);
+  } finally {
+    resetSlideStyle(el);
+    if (el === $('#track')) el.style.transform = `translate3d(${(-state.active * 100) / Math.max(1, state.docs.length)}%, 0, 0)`;
+    else el.style.transform = '';
+    navBusy = false;
+  }
+}
+
 /* フォルダ表示: 開いている PDF からフォルダ内の次／前の PDF へ（最後の次は最初へ） */
-let fileSliding = false;
-async function slideToFile(dir) {
+function slideToFile(dir) {
   const files = libSiblings();
   const n = files.length;
-  if (n < 2 || fileSliding) return;
-  fileSliding = true;
-  const track = $('#track');
-  const w = $('#viewers').clientWidth;
+  if (n < 2) return;
   const idx = Math.max(0, files.findIndex((f) => f.id === state.lib.fileId));
   const next = files[(idx + dir + n) % n];
+  return slideChange($('#track'), dir, () => openLibFile(next.id));
+}
+
+/* 画面端からのスワイプで一覧へ戻る（side: 'left' は右へ、'right' は左へ送り出す） */
+async function edgeBack(side) {
+  if (navBusy) return;
+  navBusy = true;
+  const track = $('#track');
+  const w = $('#viewers').clientWidth;
   try {
     track.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
-    track.style.transform = `translate3d(${-dir * w * 0.5}px, 0, 0)`;
+    track.style.transform = `translate3d(${side === 'left' ? w : -w}px, 0, 0)`;
     track.style.opacity = '0';
-    await new Promise((r) => setTimeout(r, 160));
-    await openLibFile(next.id);
-    track.style.transition = 'none';
-    track.style.transform = `translate3d(${dir * w * 0.3}px, 0, 0)`;
-    void track.offsetWidth; // 反映させてからアニメーション
-    track.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
-    track.style.transform = 'translate3d(0, 0, 0)';
-    track.style.opacity = '';
-    setTimeout(() => { track.style.transition = ''; }, 220);
+    await sleep(160);
+    await libraryBack();
+  } catch (e) {
+    console.error(e);
   } finally {
-    fileSliding = false;
+    resetSlideStyle(track);
+    track.style.transform = 'translate3d(0, 0, 0)';
+    navBusy = false;
   }
 }
 
 function setupSwipe() {
   const area = $('#viewers');
   const track = $('#track');
-  let fileMode = false; // true: フォルダ表示で PDF を切り替える
-  let edgeMode = false; // true: 左端からのスワイプで一覧へ戻る
+  let kind = null; // 'tabs': タブ切替 / 'file': フォルダ内の PDF 切替 / 'edge-left' 'edge-right': 一覧へ戻る
   let id = null;
   let sx = 0;
   let sy = 0;
@@ -690,12 +733,20 @@ function setupSwipe() {
   let t0 = 0;
   let mode = null; // 'h' | 'v'
 
+  const snapBack = () => {
+    resetSlideStyle(track);
+    track.style.transform = `translate3d(${(-state.active * 100) / Math.max(1, state.docs.length)}%, 0, 0)`;
+  };
+
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || fileSliding) return;
-    edgeMode = libFileOpen() && e.clientX - area.getBoundingClientRect().left <= EDGE_WIDTH;
-    fileMode = !edgeMode && libFileSwipe();
-    if (!edgeMode && !fileMode && (state.mode !== 'tabs' || state.docs.length < 2)) return;
+    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || navBusy) return;
+    const rect = area.getBoundingClientRect();
+    if (libFileOpen() && e.clientX - rect.left <= EDGE_WIDTH) kind = 'edge-left';
+    else if (libFileOpen() && rect.right - e.clientX <= EDGE_WIDTH) kind = 'edge-right';
+    else if (libFileSwipe()) kind = 'file';
+    else if (state.mode === 'tabs' && state.docs.length > 1) kind = 'tabs';
+    else return;
     id = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
@@ -719,59 +770,44 @@ function setupSwipe() {
     if (mode !== 'h') return;
     dx = mx;
     const w = area.clientWidth;
-    if (edgeMode) {
-      const x = Math.max(0, dx);
-      track.style.transform = `translate3d(${x}px, 0, 0)`;
-      track.style.opacity = String(1 - Math.min(0.6, x / w));
+    if (kind === 'tabs') {
+      // 端では抵抗をつける
+      const atEdge = (state.active === 0 && dx > 0) || (state.active === state.docs.length - 1 && dx < 0);
+      const off = atEdge ? dx / 4 : dx;
+      track.style.transform = `translate3d(${-state.active * w + off}px, 0, 0)`;
       return;
     }
-    if (fileMode) {
-      track.style.transform = `translate3d(${dx}px, 0, 0)`;
-      track.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / w));
-      return;
-    }
-    // 端では抵抗をつける
-    const atEdge = (state.active === 0 && dx > 0) || (state.active === state.docs.length - 1 && dx < 0);
-    const off = atEdge ? dx / 4 : dx;
-    track.style.transform = `translate3d(${-state.active * w + off}px, 0, 0)`;
+    let x = dx;
+    if (kind === 'edge-left') x = Math.max(0, dx);
+    if (kind === 'edge-right') x = Math.min(0, dx);
+    track.style.transform = `translate3d(${x}px, 0, 0)`;
+    track.style.opacity = String(1 - Math.min(0.6, Math.abs(x) / w));
   });
 
   const end = (e) => {
     if (e.pointerId !== id) return;
     id = null;
     if (mode !== 'h') return;
+    // ブラウザに操作を取られた（中断）場合は確定せず元に戻す
+    if (e.type === 'pointercancel') { snapBack(); return; }
     track.classList.remove('dragging');
     const w = area.clientWidth;
     const v = dx / Math.max(1, performance.now() - t0); // px/ms
-    if (edgeMode) {
-      if (dx > w * 0.25 || v > 0.4) {
-        track.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
-        track.style.transform = `translate3d(${w}px, 0, 0)`;
-        track.style.opacity = '0';
-        setTimeout(() => {
-          track.style.transition = '';
-          track.style.opacity = '';
-          libraryBack();
-        }, 160);
-      } else {
-        track.style.transform = 'translate3d(0, 0, 0)';
-        track.style.opacity = '';
-      }
-      return;
+    // 一定距離以上動かしたうえで、半分近く動かすか素早く払ったら確定
+    const flick = Math.abs(dx) >= MIN_FLICK;
+    const toNext = dx < -w * 0.2 || (flick && v < -0.4);
+    const toPrev = dx > w * 0.2 || (flick && v > 0.4);
+    if (kind === 'edge-left') {
+      if (dx > w * 0.25 || (flick && v > 0.4)) edgeBack('left'); else snapBack();
+    } else if (kind === 'edge-right') {
+      if (dx < -w * 0.25 || (flick && v < -0.4)) edgeBack('right'); else snapBack();
+    } else if (kind === 'file') {
+      if (toNext) slideToFile(1);
+      else if (toPrev) slideToFile(-1);
+      else snapBack();
+    } else {
+      setActive(state.active + (toNext ? 1 : toPrev ? -1 : 0));
     }
-    if (fileMode) {
-      if (dx < -w * 0.2 || v < -0.4) slideToFile(1);
-      else if (dx > w * 0.2 || v > 0.4) slideToFile(-1);
-      else {
-        track.style.transform = 'translate3d(0, 0, 0)';
-        track.style.opacity = '';
-      }
-      return;
-    }
-    let next = state.active;
-    if (dx < -w * 0.2 || v < -0.4) next += 1;
-    else if (dx > w * 0.2 || v > 0.4) next -= 1;
-    setActive(next);
   };
   area.addEventListener('pointerup', end);
   area.addEventListener('pointercancel', end);
@@ -1165,29 +1201,17 @@ async function openLibFile(fileId, page = null) {
 }
 
 function libraryBack() {
-  if (state.lib.fileId) showLibrary(state.lib.folderId, true);
+  if (state.lib.fileId) return showLibrary(state.lib.folderId, true);
 }
 
 /* ---- 一覧画面の横スワイプでフォルダを巡回（最後の次は最初へ） ---- */
-async function slideToFolder(dir) {
+function slideToFolder(dir) {
   const folders = state.lib.folders;
   const n = folders.length;
   if (n < 2) return;
-  const grid = $('#lib-grid');
-  const w = $('#library').clientWidth;
   const idx = Math.max(0, folders.findIndex((f) => f.id === state.lib.folderId));
   const next = folders[(idx + dir + n) % n];
-  grid.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
-  grid.style.transform = `translate3d(${-dir * w * 0.5}px, 0, 0)`;
-  grid.style.opacity = '0';
-  await new Promise((r) => setTimeout(r, 160));
-  await showLibrary(next.id);
-  grid.style.transition = 'none';
-  grid.style.transform = `translate3d(${dir * w * 0.3}px, 0, 0)`;
-  void grid.offsetWidth; // 反映させてからアニメーション
-  grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
-  grid.style.transform = '';
-  grid.style.opacity = '';
+  return slideChange($('#lib-grid'), dir, () => showLibrary(next.id));
 }
 
 function setupLibrarySwipe() {
@@ -1204,7 +1228,7 @@ function setupLibrarySwipe() {
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
     // 検索中は結果が全フォルダにまたがるのでスワイプ切替しない
-    if (e.target.closest('#lib-search') || cleanText(state.lib.query) || state.lib.folders.length < 2) return;
+    if (navBusy || e.target.closest('#lib-search') || cleanText(state.lib.query) || state.lib.folders.length < 2) return;
     id = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
@@ -1240,12 +1264,15 @@ function setupLibrarySwipe() {
     setTimeout(() => { suppressClick = false; }, 400);
     const w = area.clientWidth;
     const v = dx / Math.max(1, performance.now() - t0);
-    if (dx < -w * 0.2 || v < -0.4) slideToFolder(1);
-    else if (dx > w * 0.2 || v > 0.4) slideToFolder(-1);
+    // ブラウザに操作を取られた（中断）場合は確定せず元に戻す
+    const flick = Math.abs(dx) >= MIN_FLICK;
+    if (e.type !== 'pointercancel' && (dx < -w * 0.2 || (flick && v < -0.4))) slideToFolder(1);
+    else if (e.type !== 'pointercancel' && (dx > w * 0.2 || (flick && v > 0.4))) slideToFolder(-1);
     else {
       grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
       grid.style.transform = '';
       grid.style.opacity = '';
+      setTimeout(() => { if (!navBusy) resetSlideStyle(grid); }, 220);
     }
   };
   area.addEventListener('pointerup', end);
