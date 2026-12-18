@@ -25,6 +25,7 @@ const POS_KEY = 'webpdfviewer.position'; // タブ表示の前回位置
 const LIB_POS_KEY = 'webpdfviewer.libposition'; // フォルダ表示の前回位置
 const MAX_CANVAS_PIXELS = 4096 * 4096; // iPad のキャンバスメモリ制限対策
 const MAX_DPR = 2;
+const DEFAULT_MAX_ZOOM = 3; // ピンチで拡大できる最大倍率（config.json の maxZoom で変更可）
 const TABS_PER_ROW = 3; // これを超えるとタブを複数段に積む
 const THUMB_WIDTH = 360;
 const MAX_INDEX_PAGES = 1000; // 本文検索用に読み取る最大ページ数
@@ -56,12 +57,12 @@ function installLockdown() {
   const prevent = (e) => e.preventDefault();
   const editable = (e) => !!e.target?.closest?.('input, textarea'); // 検索欄などの入力は許可
 
-  // ピンチズーム (iOS Safari 独自イベント)
+  // ブラウザ自体のピンチズーム (iOS Safari 独自イベント)。PDF の拡大縮小はビューア内で独自に処理する
   document.addEventListener('gesturestart', prevent, { passive: false });
   document.addEventListener('gesturechange', prevent, { passive: false });
   document.addEventListener('gestureend', prevent, { passive: false });
 
-  // 2本指以上の操作を禁止
+  // 2本指以上の操作でブラウザがズーム・スクロールしないようにする
   document.addEventListener('touchstart', (e) => {
     if (e.touches.length > 1) e.preventDefault();
   }, { passive: false });
@@ -165,6 +166,7 @@ class DocView {
     this.texts = null; // 検索用本文（初回検索時に読み取り）
     this.token = 0;
     this.width = 0;
+    this.zoom = 1; // ピンチによる拡大率
 
     // 近くのページだけ描画し、遠いページはメモリ解放する
     this.renderObserver = new IntersectionObserver((entries) => {
@@ -324,7 +326,11 @@ class DocView {
     this.texts = null;
     this.pagesEl.innerHTML = '';
     if (this.pdf) { this.pdf.destroy(); this.pdf = null; }
+    this.zoom = 1;
+    this.viewer.classList.remove('zoomed');
+    this.pagesEl.style.transform = '';
     this.viewer.scrollTop = 0;
+    this.viewer.scrollLeft = 0;
   }
 
   destroy() {
@@ -336,7 +342,37 @@ class DocView {
   targetWidth() {
     const avail = this.viewer.clientWidth - 24;
     const max = state.config.maxPageWidth || Infinity;
-    return Math.max(100, Math.min(avail, max));
+    return Math.max(100, Math.min(avail, max)) * this.zoom;
+  }
+
+  /* 拡大率を変更。画面上の (ax, ay) にあった位置が (tx, ty) に来るようにスクロールを合わせる（座標はビューア内） */
+  setZoom(z, ax = this.viewer.clientWidth / 2, ay = this.viewer.clientHeight / 2, tx = ax, ty = ay) {
+    z = Math.min(maxZoom(), Math.max(1, z));
+    if (z < 1.02) z = 1;
+    this.pagesEl.style.transform = '';
+    if (z === this.zoom || !this.pages.length) {
+      this.zoom = z;
+      this.viewer.classList.toggle('zoomed', z > 1);
+      return;
+    }
+    const x = this.viewer.scrollLeft + ax;
+    const y = this.viewer.scrollTop + ay;
+    let anchor = null;
+    for (const p of this.pages) {
+      if (p.el.offsetTop + p.el.offsetHeight >= y) {
+        anchor = { p, rx: (x - p.el.offsetLeft) / p.el.offsetWidth, ry: (y - p.el.offsetTop) / p.el.offsetHeight };
+        break;
+      }
+    }
+    this.zoom = z;
+    this.viewer.classList.toggle('zoomed', z > 1);
+    this.layout();
+    if (anchor) {
+      const el = anchor.p.el;
+      this.viewer.scrollLeft = z > 1 ? el.offsetLeft + anchor.rx * el.offsetWidth - tx : 0;
+      this.viewer.scrollTop = el.offsetTop + anchor.ry * el.offsetHeight - ty;
+    }
+    this.renderVisible();
   }
 
   layout() {
@@ -558,6 +594,8 @@ function setActive(i) {
     t.classList.toggle('active', k === i);
     t.setAttribute('aria-selected', String(k === i));
   });
+  // 他のファイルの拡大は解除する
+  for (const d of state.docs) if (d.index !== i && d.zoom !== 1) d.setZoom(1);
   const track = $('#track');
   if (!navBusy) resetSlideStyle(track); // 中断したスワイプの半透明などを残さない
   track.style.transform = `translate3d(${(-i * 100) / n}%, 0, 0)`;
@@ -737,10 +775,18 @@ function setupSwipe() {
     resetSlideStyle(track);
     track.style.transform = `translate3d(${(-state.active * 100) / Math.max(1, state.docs.length)}%, 0, 0)`;
   };
+  // ピンチが始まったらスワイプを取り消す
+  cancelSwipe = () => {
+    if (id === null) return;
+    id = null;
+    if (mode === 'h') snapBack();
+    mode = null;
+  };
 
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || navBusy) return;
+    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || navBusy || pinching) return;
+    if (state.docs[state.active]?.zoom > 1) return; // 拡大中は横スワイプで表示位置を動かす
     const rect = area.getBoundingClientRect();
     if (libFileOpen() && e.clientX - rect.left <= EDGE_WIDTH) kind = 'edge-left';
     else if (libFileOpen() && rect.right - e.clientX <= EDGE_WIDTH) kind = 'edge-right';
@@ -756,7 +802,7 @@ function setupSwipe() {
   });
 
   area.addEventListener('pointermove', (e) => {
-    if (e.pointerId !== id) return;
+    if (e.pointerId !== id || pinching) return;
     const mx = e.clientX - sx;
     const my = e.clientY - sy;
     if (!mode) {
@@ -815,6 +861,7 @@ function setupSwipe() {
   // 外付けキーボードの左右キー
   document.addEventListener('keydown', (e) => {
     if (state.adminOpen || e.target.closest?.('input')) return;
+    if (state.docs[state.active]?.zoom > 1) return;
     if (libFileSwipe()) {
       if (e.key === 'ArrowLeft') slideToFile(-1);
       else if (e.key === 'ArrowRight') slideToFile(1);
@@ -824,6 +871,60 @@ function setupSwipe() {
     if (e.key === 'ArrowLeft') setActive(state.active - 1);
     else if (e.key === 'ArrowRight') setActive(state.active + 1);
   });
+}
+
+/* ===================================================================
+ * ピンチで拡大縮小（表示中のファイルのみ）
+ * =================================================================== */
+let cancelSwipe = () => {};
+let pinching = false;
+const maxZoom = () => Math.max(1, Number(state.config.maxZoom) || DEFAULT_MAX_ZOOM);
+
+function setupPinch() {
+  const area = $('#viewers');
+  let p = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const mid = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+
+  area.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2 || p || maxZoom() <= 1) return;
+    if (libraryVisible() || navBusy || state.adminOpen || e.target.closest('#tab-search, #toc-btn')) return;
+    const doc = state.docs[state.active];
+    if (!doc || !doc.pages.length || !doc.viewer.contains(e.target)) return;
+    cancelSwipe();
+    pinching = true;
+    const rect = doc.viewer.getBoundingClientRect();
+    const m = mid(e.touches);
+    p = { doc, rect, d0: Math.max(1, dist(e.touches)), m0: m, m, z: doc.zoom };
+    // 指の中心を基準に拡大（.pages 内の座標）
+    const ox = doc.viewer.scrollLeft + m.x - rect.left - doc.pagesEl.offsetLeft;
+    const oy = doc.viewer.scrollTop + m.y - rect.top - doc.pagesEl.offsetTop;
+    doc.pagesEl.style.transformOrigin = `${ox}px ${oy}px`;
+  }, { passive: true });
+
+  area.addEventListener('touchmove', (e) => {
+    if (!p || e.touches.length < 2) return;
+    const max = maxZoom();
+    p.z = Math.min(max * 1.2, Math.max(0.8, p.doc.zoom * dist(e.touches) / p.d0));
+    p.m = mid(e.touches);
+    const r = p.z / p.doc.zoom;
+    p.doc.pagesEl.style.transform = `translate(${p.m.x - p.m0.x}px, ${p.m.y - p.m0.y}px) scale(${r})`;
+  }, { passive: true });
+
+  const end = (e) => {
+    if (!p || e.touches.length >= 2) return;
+    const { doc, rect, m0, m, z } = p;
+    p = null;
+    doc.setZoom(z, m0.x - rect.left, m0.y - rect.top, m.x - rect.left, m.y - rect.top);
+    updatePageInfo();
+    savePosition();
+  };
+  area.addEventListener('touchend', end);
+  area.addEventListener('touchcancel', end);
+  // 指がすべて離れるまでスワイプは始めない
+  const release = (e) => { if (!p && !e.touches.length) pinching = false; };
+  document.addEventListener('touchend', release);
+  document.addEventListener('touchcancel', release);
 }
 
 /* ===================================================================
@@ -1348,7 +1449,7 @@ function setupIdleReset() {
     closeToc();
     if (state.mode === 'tabs') {
       closeTabSearch(true);
-      for (const d of state.docs) d.viewer.scrollTo({ top: 0 });
+      for (const d of state.docs) { d.setZoom(1); d.viewer.scrollTo({ top: 0 }); }
       setActive(0);
     } else if (state.lib.fileId || state.lib.query || state.lib.folderId !== firstFolderId()) {
       $('#lib-search').blur();
@@ -1975,6 +2076,7 @@ async function main() {
   setupLibrarySwipe();
   setupTabSearch();
   setupSwipe();
+  setupPinch();
 
   let resizeTimer = 0;
   window.addEventListener('resize', () => {

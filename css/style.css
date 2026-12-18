@@ -417,6 +417,15 @@ button {
   align-items: center;
   gap: 8px;
   padding: 8px 0 calc(8px + var(--safe-bottom));
+  /* 拡大時はページ幅に合わせて広がり、横スクロールできる */
+  width: max-content;
+  min-width: 100%;
+}
+
+/* ピンチで拡大中は縦横にスクロール */
+.viewer.zoomed {
+  overflow-x: auto;
+  touch-action: pan-x pan-y;
 }
 
 .page {

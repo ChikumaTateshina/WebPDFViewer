@@ -10,5 +10,6 @@
   "defaultFileCount": 2,
   "maxFiles": 8,
   "defaultMode": "tabs",
-  "showSearch": true
+  "showSearch": true,
+  "maxZoom": 3
 }
