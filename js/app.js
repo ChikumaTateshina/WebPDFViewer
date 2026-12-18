@@ -1083,6 +1083,101 @@ function libraryBack() {
   if (state.lib.fileId) showLibrary(state.lib.folderId, true);
 }
 
+/* ---- 一覧画面の横スワイプでフォルダを巡回（最後の次は最初へ） ---- */
+async function slideToFolder(dir) {
+  const folders = state.lib.folders;
+  const n = folders.length;
+  if (n < 2) return;
+  const grid = $('#lib-grid');
+  const w = $('#library').clientWidth;
+  const idx = Math.max(0, folders.findIndex((f) => f.id === state.lib.folderId));
+  const next = folders[(idx + dir + n) % n];
+  grid.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
+  grid.style.transform = `translate3d(${-dir * w * 0.5}px, 0, 0)`;
+  grid.style.opacity = '0';
+  await new Promise((r) => setTimeout(r, 160));
+  await showLibrary(next.id);
+  grid.style.transition = 'none';
+  grid.style.transform = `translate3d(${dir * w * 0.3}px, 0, 0)`;
+  void grid.offsetWidth; // 反映させてからアニメーション
+  grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
+  grid.style.transform = '';
+  grid.style.opacity = '';
+}
+
+function setupLibrarySwipe() {
+  const area = $('#library');
+  const grid = $('#lib-grid');
+  let id = null;
+  let sx = 0;
+  let sy = 0;
+  let dx = 0;
+  let t0 = 0;
+  let mode = null; // 'h' | 'v'
+  let suppressClick = false;
+
+  area.addEventListener('pointerdown', (e) => {
+    if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    // 検索中は結果が全フォルダにまたがるのでスワイプ切替しない
+    if (e.target.closest('#lib-search') || cleanText(state.lib.query) || state.lib.folders.length < 2) return;
+    id = e.pointerId;
+    sx = e.clientX;
+    sy = e.clientY;
+    dx = 0;
+    t0 = performance.now();
+    mode = null;
+  });
+
+  area.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== id) return;
+    const mx = e.clientX - sx;
+    const my = e.clientY - sy;
+    if (!mode) {
+      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+      mode = Math.abs(mx) > Math.abs(my) * 1.2 ? 'h' : 'v';
+      if (mode === 'h') {
+        grid.style.transition = 'none';
+        try { area.setPointerCapture(id); } catch (_) { /* noop */ }
+      }
+    }
+    if (mode !== 'h') return;
+    dx = mx;
+    const w = area.clientWidth;
+    grid.style.transform = `translate3d(${dx}px, 0, 0)`;
+    grid.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / w));
+  });
+
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null;
+    if (mode !== 'h') return;
+    suppressClick = true; // スワイプ後のタップでカードが開かないように
+    setTimeout(() => { suppressClick = false; }, 400);
+    const w = area.clientWidth;
+    const v = dx / Math.max(1, performance.now() - t0);
+    if (dx < -w * 0.2 || v < -0.4) slideToFolder(1);
+    else if (dx > w * 0.2 || v > 0.4) slideToFolder(-1);
+    else {
+      grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
+      grid.style.transform = '';
+      grid.style.opacity = '';
+    }
+  };
+  area.addEventListener('pointerup', end);
+  area.addEventListener('pointercancel', end);
+  area.addEventListener('click', (e) => {
+    if (suppressClick) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+
+  // 外付けキーボードの左右キー
+  document.addEventListener('keydown', (e) => {
+    if (state.adminOpen || state.mode !== 'library' || !libraryVisible() || e.target.closest?.('input')) return;
+    if (cleanText(state.lib.query)) return;
+    if (e.key === 'ArrowLeft') slideToFolder(-1);
+    else if (e.key === 'ArrowRight') slideToFolder(1);
+  });
+}
+
 function setupLibrarySearch() {
   const input = $('#lib-search');
   let timer = 0;
@@ -1765,6 +1860,7 @@ async function main() {
   $('#toc-backdrop').addEventListener('click', closeToc);
   $('#lib-back').addEventListener('click', libraryBack);
   setupLibrarySearch();
+  setupLibrarySwipe();
   setupTabSearch();
   setupSwipe();
 
