@@ -784,7 +784,15 @@ function libSiblings() {
   const cur = state.lib.files.find((f) => f.id === state.lib.fileId);
   return cur ? filesIn(cur.folderId) : [];
 }
-const MIN_FLICK = 60; // 素早く払った判定に必要な最低移動量（px）
+const SWIPE_DIST = 60; // ゆっくり動かしてもこの距離（px）で切替
+const MIN_FLICK = 25; // 素早く払った場合はこの距離（px）で切替
+const FLICK_SPEED = 0.3; // 素早く払った判定の速さ（px/ms）
+/* 横スワイプの判定: 1 = 左へ払った（次へ）, -1 = 右へ払った（前へ）, 0 = 切替なし */
+function swipeDir(dx, v) {
+  if (dx <= -SWIPE_DIST || (dx <= -MIN_FLICK && v <= -FLICK_SPEED)) return 1;
+  if (dx >= SWIPE_DIST || (dx >= MIN_FLICK && v >= FLICK_SPEED)) return -1;
+  return 0;
+}
 const EDGE_WIDTH = 32; // 画面の左右端からこの幅で始めた内向きのスワイプは「戻る」
 const libFileOpen = () => state.mode === 'library' && !!state.lib.fileId && !libraryVisible();
 const libFileSwipe = () => state.mode === 'library' && !!state.lib.fileId && !libraryVisible() && libSiblings().length > 1;
@@ -936,16 +944,15 @@ function setupSwipe() {
     // ブラウザに操作を取られた（中断）場合は確定せず元に戻す
     if (e.type === 'pointercancel') { snapBack(); return; }
     track.classList.remove('dragging');
-    const w = area.clientWidth;
     const v = dx / Math.max(1, performance.now() - t0); // px/ms
-    // 一定距離以上動かしたうえで、半分近く動かすか素早く払ったら確定
-    const flick = Math.abs(dx) >= MIN_FLICK;
-    const toNext = dx < -w * 0.2 || (flick && v < -0.4);
-    const toPrev = dx > w * 0.2 || (flick && v > 0.4);
+    // 一定距離動かすか、短くても素早く払ったら確定
+    const dir = swipeDir(dx, v);
+    const toNext = dir === 1;
+    const toPrev = dir === -1;
     if (kind === 'edge-left') {
-      if (dx > w * 0.25 || (flick && v > 0.4)) edgeBack('left'); else snapBack();
+      if (toPrev) edgeBack('left'); else snapBack();
     } else if (kind === 'edge-right') {
-      if (dx < -w * 0.25 || (flick && v < -0.4)) edgeBack('right'); else snapBack();
+      if (toNext) edgeBack('right'); else snapBack();
     } else if (kind === 'file') {
       if (toNext) slideToFile(1);
       else if (toPrev) slideToFile(-1);
@@ -1498,12 +1505,10 @@ function setupLibrarySwipe() {
     if (mode !== 'h') return;
     suppressClick = true; // スワイプ後のタップでカードが開かないように
     setTimeout(() => { suppressClick = false; }, 400);
-    const w = area.clientWidth;
     const v = dx / Math.max(1, performance.now() - t0);
     // ブラウザに操作を取られた（中断）場合は確定せず元に戻す
-    const flick = Math.abs(dx) >= MIN_FLICK;
-    if (e.type !== 'pointercancel' && (dx < -w * 0.2 || (flick && v < -0.4))) slideToFolder(1);
-    else if (e.type !== 'pointercancel' && (dx > w * 0.2 || (flick && v > 0.4))) slideToFolder(-1);
+    const dir = e.type === 'pointercancel' ? 0 : swipeDir(dx, v);
+    if (dir) slideToFolder(dir);
     else {
       grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
       grid.style.transform = '';
