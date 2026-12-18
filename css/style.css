@@ -442,6 +442,11 @@ button {
   pointer-events: none;
 }
 
+/* 拡大中に見えている範囲だけ高精細に描いたもの（位置と大きさは JS で指定） */
+.page canvas.detail {
+  inset: auto;
+}
+
 /* ---------- ページ数・目次ボタン ---------- */
 #page-info {
   position: absolute;

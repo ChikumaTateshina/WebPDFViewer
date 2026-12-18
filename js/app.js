@@ -25,7 +25,9 @@ const POS_KEY = 'webpdfviewer.position'; // タブ表示の前回位置
 const LIB_POS_KEY = 'webpdfviewer.libposition'; // フォルダ表示の前回位置
 const MAX_CANVAS_PIXELS = 4096 * 4096; // iPad のキャンバスメモリ制限対策
 const MAX_DPR = 2;
-const DEFAULT_MAX_ZOOM = 3; // ピンチで拡大できる最大倍率（config.json の maxZoom で変更可）
+const DEFAULT_MAX_ZOOM = 10; // ピンチで拡大できる最大倍率（config.json の maxZoom で変更可）
+const ZOOMED_BASE_PIXELS = 2048 * 2048; // 拡大中のページ全体の下絵（粗くてよい）
+const DETAIL_MARGIN = 0.15; // 拡大中に画面外も高精細に描く余白（画面サイズ比）
 const TABS_PER_ROW = 3; // これを超えるとタブを複数段に積む
 const THUMB_WIDTH = 360;
 const MAX_INDEX_PAGES = 1000; // 本文検索用に読み取る最大ページ数
@@ -167,6 +169,8 @@ class DocView {
     this.token = 0;
     this.width = 0;
     this.zoom = 1; // ピンチによる拡大率
+    this.detailToken = 0;
+    this.detailTimer = 0;
 
     // 近くのページだけ描画し、遠いページはメモリ解放する
     this.renderObserver = new IntersectionObserver((entries) => {
@@ -177,6 +181,7 @@ class DocView {
     }, { root: viewer, rootMargin: '400% 0px' });
 
     viewer.addEventListener('scroll', () => {
+      if (this.zoom > 1) this.scheduleDetail();
       if (state.active === this.index) updatePageInfo();
       savePosition();
     }, { passive: true });
@@ -205,7 +210,7 @@ class DocView {
       el.className = 'page';
       el.dataset.n = String(n - 1);
       this.pagesEl.appendChild(el);
-      this.pages.push({ el, canvas: null, page, width: vp.width, height: vp.height, rendered: 0, task: null });
+      this.pages.push({ el, canvas: null, page, width: vp.width, height: vp.height, rendered: 0, task: null, detail: null, detailTask: null });
     }
     this.layout();
     for (const p of this.pages) {
@@ -318,6 +323,8 @@ class DocView {
   }
 
   clear() {
+    clearTimeout(this.detailTimer);
+    this.detailToken++;
     this.renderObserver.disconnect();
     this.releaseObserver.disconnect();
     this.releaseAll();
@@ -381,6 +388,7 @@ class DocView {
     // 幅変更時はスクロール位置を比率で維持
     const ratio = this.scrollRatio();
     this.width = w;
+    this.clearDetails(); // 位置が変わるので拡大部分の描画はやり直す
     for (const p of this.pages) {
       p.el.style.width = `${w}px`;
       p.el.style.height = `${Math.round(w * p.height / p.width)}px`;
@@ -398,6 +406,95 @@ class DocView {
       const y = p.el.offsetTop;
       if (y + p.el.offsetHeight > top - h * 1.5 && y < top + h * 2.5) this.renderPage(+p.el.dataset.n);
     }
+    this.scheduleDetail();
+  }
+
+  /* ---- 拡大中の高精細描画 ----
+     PDF はベクターなので、拡大中は画面に見えている範囲だけを画面の解像度で描き直す
+     （ページ全体を高解像度で描くと iPad のメモリ上限を超えるため） */
+  scheduleDetail() {
+    clearTimeout(this.detailTimer);
+    if (this.zoom <= 1) { this.clearDetails(); return; }
+    this.detailTimer = setTimeout(() => this.renderDetails(), 120);
+  }
+
+  clearDetails() {
+    this.detailToken++;
+    for (const p of this.pages) this.dropDetail(p);
+  }
+
+  dropDetail(p) {
+    if (p.detailTask) { p.detailTask.cancel(); p.detailTask = null; }
+    if (p.detail) {
+      p.detail.width = 0; p.detail.height = 0;
+      p.detail.remove();
+      p.detail = null;
+    }
+  }
+
+  async renderDetails() {
+    const token = ++this.detailToken;
+    if (this.zoom <= 1 || !this.isNear() || !this.pages.length) return;
+    const v = this.viewer;
+    const mx = v.clientWidth * DETAIL_MARGIN;
+    const my = v.clientHeight * DETAIL_MARGIN;
+    const rx0 = v.scrollLeft - mx;
+    const ry0 = v.scrollTop - my;
+    const rx1 = v.scrollLeft + v.clientWidth + mx;
+    const ry1 = v.scrollTop + v.clientHeight + my;
+    const jobs = [];
+    for (const p of this.pages) {
+      const el = p.el;
+      const x0 = Math.max(0, rx0 - el.offsetLeft);
+      const y0 = Math.max(0, ry0 - el.offsetTop);
+      const x1 = Math.min(el.offsetWidth, rx1 - el.offsetLeft);
+      const y1 = Math.min(el.offsetHeight, ry1 - el.offsetTop);
+      if (x1 <= x0 || y1 <= y0) { this.dropDetail(p); continue; }
+      jobs.push({ p, x0: Math.floor(x0), y0: Math.floor(y0), x1: Math.ceil(x1), y1: Math.ceil(y1) });
+    }
+    for (const j of jobs) {
+      if (token !== this.detailToken) return;
+      await this.renderDetail(j, token);
+    }
+  }
+
+  async renderDetail({ p, x0, y0, x1, y1 }, token) {
+    const w = x1 - x0;
+    const h = y1 - y0;
+    let k = Math.min(window.devicePixelRatio || 1, MAX_DPR); // 画面 1px あたりの描画ピクセル
+    if (w * h * k * k > MAX_CANVAS_PIXELS) k = Math.sqrt(MAX_CANVAS_PIXELS / (w * h));
+    // 下絵で十分な解像度なら不要
+    if (p.canvas && p.canvas.width >= p.el.offsetWidth * k * 0.95) { this.dropDetail(p); return; }
+    const vp = p.page.getViewport({ scale: (this.width / p.width) * k });
+    const canvas = document.createElement('canvas');
+    canvas.className = 'detail';
+    canvas.width = Math.round(w * k);
+    canvas.height = Math.round(h * k);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (p.detailTask) p.detailTask.cancel();
+    const task = p.page.render({
+      canvasContext: ctx,
+      viewport: vp,
+      transform: [1, 0, 0, 1, -x0 * k, -y0 * k],
+      annotationMode: pdfjsLib.AnnotationMode.ENABLE,
+    });
+    p.detailTask = task;
+    try {
+      await task.promise;
+    } catch (_) {
+      canvas.width = 0; canvas.height = 0;
+      if (p.detailTask === task) p.detailTask = null;
+      return;
+    }
+    if (p.detailTask === task) p.detailTask = null;
+    if (token !== this.detailToken || !this.pages.includes(p) || !this.isNear()) {
+      canvas.width = 0; canvas.height = 0;
+      return;
+    }
+    if (p.detail) { p.detail.width = 0; p.detail.height = 0; p.detail.remove(); }
+    Object.assign(canvas.style, { left: `${x0}px`, top: `${y0}px`, width: `${w}px`, height: `${h}px` });
+    p.el.appendChild(canvas);
+    p.detail = canvas;
   }
 
   async renderPage(i) {
@@ -407,7 +504,8 @@ class DocView {
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     let scale = (cssW / p.width) * dpr;
     const pixels = p.width * scale * p.height * scale;
-    if (pixels > MAX_CANVAS_PIXELS) scale *= Math.sqrt(MAX_CANVAS_PIXELS / pixels);
+    const cap = this.zoom > 1 ? ZOOMED_BASE_PIXELS : MAX_CANVAS_PIXELS; // 拡大中の細部は renderDetail で描く
+    if (pixels > cap) scale *= Math.sqrt(cap / pixels);
 
     const vp = p.page.getViewport({ scale });
     const canvas = document.createElement('canvas');
@@ -427,7 +525,7 @@ class DocView {
     if (this.pages[i] !== p || !this.isNear()) { canvas.width = 0; canvas.height = 0; return; }
     if (p.canvas) { p.canvas.width = 0; p.canvas.height = 0; p.canvas.remove(); }
     p.canvas = canvas;
-    p.el.appendChild(canvas);
+    p.el.insertBefore(canvas, p.el.firstChild); // 高精細部分（detail）より下に置く
     p.rendered = cssW;
     if (cssW !== this.width) this.renderPage(i); // 描画中に回転した場合
   }
@@ -436,6 +534,7 @@ class DocView {
     const p = this.pages[i];
     if (!p) return;
     if (p.task) { p.task.cancel(); p.task = null; }
+    this.dropDetail(p);
     if (p.canvas) {
       p.canvas.width = 0; p.canvas.height = 0;
       p.canvas.remove();
@@ -921,6 +1020,42 @@ function setupPinch() {
   };
   area.addEventListener('touchend', end);
   area.addEventListener('touchcancel', end);
+
+  // ダブルタップで通常の倍率に戻す（タップした位置を基準に）
+  const resetAt = (x, y, target) => {
+    const doc = state.docs[state.active];
+    if (!doc || doc.zoom <= 1 || libraryVisible() || navBusy || state.adminOpen) return;
+    if (!doc.viewer.contains(target)) return;
+    const rect = doc.viewer.getBoundingClientRect();
+    doc.setZoom(1, x - rect.left, y - rect.top);
+    updatePageInfo();
+    savePosition();
+  };
+  let tap = null;
+  let lastTap = null;
+  area.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    tap = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, t: performance.now() } : null;
+    if (e.touches.length > 1) lastTap = null;
+  }, { passive: true });
+  area.addEventListener('touchmove', (e) => {
+    const t = e.touches[0];
+    if (tap && t && Math.hypot(t.clientX - tap.x, t.clientY - tap.y) > 10) tap = null;
+  }, { passive: true });
+  area.addEventListener('touchend', (e) => {
+    const now = performance.now();
+    const cur = tap;
+    tap = null;
+    if (!cur || e.touches.length || now - cur.t > 300) { lastTap = null; return; }
+    if (lastTap && now - lastTap.t < 400 && Math.hypot(cur.x - lastTap.x, cur.y - lastTap.y) < 40) {
+      lastTap = null;
+      resetAt(cur.x, cur.y, e.target);
+    } else {
+      lastTap = { ...cur, t: now };
+    }
+  });
+  area.addEventListener('dblclick', (e) => resetAt(e.clientX, e.clientY, e.target)); // マウス操作時
+
   // 指がすべて離れるまでスワイプは始めない
   const release = (e) => { if (!p && !e.touches.length) pinching = false; };
   document.addEventListener('touchend', release);
