@@ -150,9 +150,27 @@
         <p class="note" id="lib-usage"></p>
       </section>
 
+      <!-- 他の端末へコピー -->
+      <section id="admin-transfer">
+        <h3>他の端末へコピー</h3>
+        <div class="xfer-row">
+          <button id="btn-export" class="small-btn">書き出して共有（AirDrop など）</button>
+          <label class="small-btn">共有されたファイルを読み込む<input id="import-backup" type="file" hidden></label>
+        </div>
+        <p class="note">PDF 本体・フォルダ構成・表示名・設定をまるごとコピーします。書き出したファイルを AirDrop などで別の iPad に送り、受け取った iPad の「共有されたファイルを読み込む」で選んでください（インターネット不要）。</p>
+        <div class="xfer-row">
+          <button id="btn-qr-show" class="small-btn">QR コードを表示</button>
+          <button id="btn-qr-scan" class="small-btn">QR コードを読み取る</button>
+        </div>
+        <p class="note">QR コードには URL から読み込んだ PDF の構成だけが入ります（端末から選んだ PDF は含まれません）。読み取った iPad がインターネットから PDF を取り直します。</p>
+        <div id="xfer-prog" class="lib-progress"></div>
+      </section>
+
       <p class="note">選んだ PDF はこの端末のブラウザ内に保存され、オフラインでも表示できます（サーバーへは送信されません）。</p>
 
       <section class="buttons">
+        <button id="btn-apply-bottom" class="primary">保存して表示</button>
+        <button id="btn-reload-bottom">再読み込み（最新を取得）</button>
         <button id="btn-fullscreen">全画面にする</button>
         <button id="btn-exit-fullscreen">全画面を解除</button>
         <button id="btn-close">閉じる</button>
@@ -162,6 +180,20 @@
         <h3>状態</h3>
         <div id="status" class="note"></div>
       </section>
+    </div>
+  </div>
+
+  <!-- 他の端末へコピー: 共有・QR 表示・QR 読み取り -->
+  <div id="xfer-dialog" class="modal" hidden>
+    <div class="modal-box xfer-box">
+      <div class="modal-title" id="xfer-title"></div>
+      <div id="xfer-body"></div>
+      <video id="xfer-video" playsinline muted hidden></video>
+      <p class="note" id="xfer-note"></p>
+      <div class="xfer-actions">
+        <button id="xfer-share" class="primary" hidden></button>
+        <button id="xfer-close">閉じる</button>
+      </div>
     </div>
   </div>
 

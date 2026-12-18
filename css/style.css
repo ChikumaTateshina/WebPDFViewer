@@ -977,8 +977,19 @@ button {
 }
 
 .slot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 700;
   grid-column: 1 / -1;
+}
+
+.slot-head span {
+  flex: 1;
+}
+
+.slot-head .small-btn:disabled {
+  opacity: 0.3;
 }
 
 .slot-file {
@@ -1052,4 +1063,63 @@ button {
 .slot .url-row {
   grid-column: 1 / -1;
   margin: 0;
+}
+
+/* ---------- 他の端末へコピー ---------- */
+.xfer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.xfer-box {
+  width: min(520px, 92vw);
+  text-align: center;
+}
+
+#xfer-body svg {
+  display: block;
+  width: min(420px, 80vw);
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 8px;
+}
+
+#xfer-video {
+  display: block;
+  width: 100%;
+  max-height: 60vh;
+  border-radius: 8px;
+  background: #000;
+  object-fit: cover;
+}
+
+#xfer-video[hidden], #xfer-share[hidden] {
+  display: none;
+}
+
+#xfer-note {
+  white-space: pre-line;
+  margin: 12px 0;
+}
+
+.xfer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.xfer-actions button {
+  flex: 1;
+  padding: 14px;
+  border: none;
+  border-radius: 10px;
+  background: #3a3a3a;
+  color: #fff;
+  font-size: 16px;
+}
+
+.xfer-actions button.primary {
+  background: #3b82f6;
 }

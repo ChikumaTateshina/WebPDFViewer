@@ -1,4 +1,5 @@
 import * as pdfjsLib from '../vendor/pdfjs/pdf.min.mjs';
+import * as xfer from './transfer.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 
@@ -633,6 +634,7 @@ const idb = {
   put: (store, key, val) => dbRun(store, 'readwrite', (s) => s.put(val, key)),
   del: (store, key) => dbRun(store, 'readwrite', (s) => s.delete(key)),
   all: (store) => dbRun(store, 'readonly', (s) => s.getAll()),
+  clear: (store) => dbRun(store, 'readwrite', (s) => s.clear()),
 };
 
 /* Safari（特に iPad・プライベートブラウズ）は IndexedDB への Blob 保存に失敗することがあるため、
@@ -856,29 +858,32 @@ function resetSlideStyle(el) {
   el.style.opacity = '';
 }
 
-/* el を dir 方向へ送り出し → change() → 反対側から戻す */
+/* el を dir 方向へ送り出し → change() → 反対側から戻す
+   （#track はタブ表示で表示中のファイルの位置 -active*幅 を基準にする） */
 async function slideChange(el, dir, change) {
   if (navBusy) return;
   navBusy = true;
   const w = $('#viewers').clientWidth;
+  const isTrack = el === $('#track');
+  const base = () => (isTrack ? -state.active * w : 0);
   try {
     el.style.transition = 'transform 0.16s ease-in, opacity 0.16s';
-    el.style.transform = `translate3d(${-dir * w * 0.5}px, 0, 0)`;
+    el.style.transform = `translate3d(${base() - dir * w * 0.5}px, 0, 0)`;
     el.style.opacity = '0';
     await sleep(160);
     await change();
     el.style.transition = 'none';
-    el.style.transform = `translate3d(${dir * w * 0.3}px, 0, 0)`;
+    el.style.transform = `translate3d(${base() + dir * w * 0.3}px, 0, 0)`;
     void el.offsetWidth; // 反映させてからアニメーション
     el.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
-    el.style.transform = el === $('#track') ? 'translate3d(0, 0, 0)' : '';
+    el.style.transform = isTrack ? `translate3d(${base()}px, 0, 0)` : '';
     el.style.opacity = '';
     await sleep(200);
   } catch (e) {
     console.error(e);
   } finally {
     resetSlideStyle(el);
-    if (el === $('#track')) el.style.transform = `translate3d(${(-state.active * 100) / Math.max(1, state.docs.length)}%, 0, 0)`;
+    if (isTrack) el.style.transform = `translate3d(${(-state.active * 100) / Math.max(1, state.docs.length)}%, 0, 0)`;
     else el.style.transform = '';
     navBusy = false;
   }
@@ -913,6 +918,15 @@ async function edgeBack(side) {
     track.style.transform = 'translate3d(0, 0, 0)';
     navBusy = false;
   }
+}
+
+/* タブ表示: 次／前のファイルへ（最後の次は最初、最初の前は最後へ。巡回時は短いフェードで切替） */
+function tabsGo(dir) {
+  const n = state.docs.length;
+  if (state.mode !== 'tabs' || n < 2 || navBusy) return;
+  const i = state.active + dir;
+  if (i >= 0 && i < n) return setActive(i);
+  return slideChange($('#track'), dir, () => setActive((i + n) % n));
 }
 
 function setupSwipe() {
@@ -972,10 +986,8 @@ function setupSwipe() {
     dx = mx;
     const w = area.clientWidth;
     if (kind === 'tabs') {
-      // 端では抵抗をつける
-      const atEdge = (state.active === 0 && dx > 0) || (state.active === state.docs.length - 1 && dx < 0);
-      const off = atEdge ? dx / 4 : dx;
-      track.style.transform = `translate3d(${-state.active * w + off}px, 0, 0)`;
+      // 最初と最後のファイルの外側は巡回するので抵抗はつけない
+      track.style.transform = `translate3d(${-state.active * w + dx}px, 0, 0)`;
       return;
     }
     let x = dx;
@@ -1006,7 +1018,9 @@ function setupSwipe() {
       else if (toPrev) slideToFile(-1);
       else snapBack();
     } else {
-      setActive(state.active + (toNext ? 1 : toPrev ? -1 : 0));
+      if (toNext) tabsGo(1);
+      else if (toPrev) tabsGo(-1);
+      else snapBack();
     }
   };
   area.addEventListener('pointerup', end);
@@ -1022,8 +1036,8 @@ function setupSwipe() {
       return;
     }
     if (state.mode !== 'tabs') return;
-    if (e.key === 'ArrowLeft') setActive(state.active - 1);
-    else if (e.key === 'ArrowRight') setActive(state.active + 1);
+    if (e.key === 'ArrowLeft') tabsGo(-1);
+    else if (e.key === 'ArrowRight') tabsGo(1);
   });
 }
 
@@ -1853,12 +1867,19 @@ function setupAdmin() {
       const el = document.createElement('div');
       el.className = 'slot';
       el.innerHTML = `
-        <div class="slot-head">タブ ${i + 1}</div>
+        <div class="slot-head"><span>タブ ${i + 1}</span></div>
         <div class="slot-file"></div>
         <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
         <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
         <div class="url-row"><input class="slot-url" type="url" inputmode="url" placeholder="または PDF の URL"><button class="small-btn slot-url-btn">URL から取得</button></div>`;
       el.querySelector('.slot-file').textContent = s ? `${s.name}（${sizeText(s.blob.size)}）` : '未選択';
+      // 並べ替え・削除（削除するとタブが 1 つ減り、後ろのタブが詰まる）
+      const head = el.querySelector('.slot-head');
+      const up = smallBtn('↑', () => moveSlot(i, -1));
+      const down = smallBtn('↓', () => moveSlot(i, 1));
+      up.disabled = i === 0;
+      down.disabled = i === n - 1;
+      head.append(up, down, smallBtn('削除', () => deleteSlot(i), 'danger'));
       el.querySelector('.slot-title').value = s ? s.title : '';
       el.querySelector('.slot-url').value = s?.url ?? '';
       el.querySelector('.slot-url-btn').addEventListener('click', async (e) => {
@@ -1900,6 +1921,26 @@ function setupAdmin() {
     collectTitles();
     renderSlots();
   });
+
+  function moveSlot(i, d) {
+    const j = i + d;
+    const n = clampCount(countSel.value);
+    if (j < 0 || j >= n) return;
+    collectTitles();
+    [pending[i], pending[j]] = [pending[j] ?? null, pending[i] ?? null];
+    renderSlots();
+  }
+
+  function deleteSlot(i) {
+    collectTitles();
+    const n = clampCount(countSel.value);
+    const s = pending[i];
+    if (s && !confirm(`タブ ${i + 1}「${s.title.replace(/\n/g, ' ') || s.name}」を削除しますか？\n（「保存して表示」を押すまで確定しません）`)) return;
+    pending.splice(i, 1);
+    if (n > 1) countSel.value = String(n - 1);
+    else pending[0] = null; // 最後の 1 つは空にするだけ
+    renderSlots();
+  }
 
   async function saveTabs() {
     collectTitles();
@@ -2142,7 +2183,7 @@ function setupAdmin() {
     if (!pdfs.length) { alert('PDF が選択されていません。'); return; }
     const failed = [];
     for (let i = 0; i < pdfs.length; i++) {
-      const { file: f, folderId, url } = pdfs[i];
+      const { file: f, folderId, url, title } = pdfs[i];
       prog.textContent = `読み込み中… ${i + 1} / ${pdfs.length}`;
       try {
         const buf = await f.arrayBuffer();
@@ -2159,7 +2200,7 @@ function setupAdmin() {
           id,
           folderId: folderId ?? null,
           name: f.name,
-          title: f.name.replace(/\.pdf$/i, ''),
+          title: title || f.name.replace(/\.pdf$/i, ''),
           size: f.size,
           url: url ?? null, // URL から取得した場合の取得元
           pages: info.pages,
@@ -2281,6 +2322,12 @@ function setupAdmin() {
     if (state.mode === 'library') await renderLibAdmin();
     updateStatus();
     panel.hidden = false;
+    // QR のリンク（#cfg=）から開かれていたら取り込みを確認
+    if (pendingConfig) {
+      const payload = pendingConfig;
+      pendingConfig = null;
+      await applyConfigPayload(payload);
+    }
   }
   async function closePanel() {
     panel.hidden = true;
@@ -2324,6 +2371,266 @@ function setupAdmin() {
     location.reload();
   });
   $('#btn-close').addEventListener('click', closePanel);
+  // 画面下部のボタンは上部のアイコンと同じ動作
+  $('#btn-apply-bottom').addEventListener('click', () => $('#btn-apply').click());
+  $('#btn-reload-bottom').addEventListener('click', () => $('#btn-reload').click());
+
+  /* ---------------- 他の端末へコピー ---------------- */
+  const xferProg = $('#xfer-prog');
+  const dialog = $('#xfer-dialog');
+  let stopScan = null;
+  let shareAction = null;
+
+  function openDialog(title, { body = '', note = '', share = '' } = {}) {
+    $('#xfer-title').textContent = title;
+    $('#xfer-body').innerHTML = body;
+    $('#xfer-note').textContent = note;
+    $('#xfer-share').textContent = share;
+    $('#xfer-share').hidden = !share;
+    $('#xfer-video').hidden = true;
+    dialog.hidden = false;
+  }
+  function closeDialog() {
+    if (stopScan) { stopScan(); stopScan = null; }
+    dialog.hidden = true;
+    $('#xfer-body').innerHTML = '';
+    shareAction = null;
+  }
+  $('#xfer-close').addEventListener('click', closeDialog);
+  // 共有はボタンを押した直後に呼ぶ必要がある（Safari の制限）ため、ファイルは先に作っておく
+  $('#xfer-share').addEventListener('click', () => shareAction?.());
+
+  const timestamp = () => {
+    const d = new Date();
+    const z = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`;
+  };
+
+  // 端末に保存されている内容（保存済みのもの）を読み出す
+  async function savedSlots() {
+    const list = [];
+    for (let i = 0; i < maxFiles(); i++) {
+      const s = await idb.get(ST_SLOTS, i);
+      if (s) list.push({ key: i, ...s });
+    }
+    return list;
+  }
+
+  /* ---- A. 書き出し → 共有シート ---- */
+  $('#btn-export').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      xferProg.textContent = '書き出し中…';
+      const meta = (await idb.get(ST_SLOTS, META_KEY)) ?? { count: state.count, mode: state.mode };
+      const slots = (await savedSlots()).map((s) => ({ ...s, data: s.data ?? s.blob }));
+      const folders = await idb.all(ST_FOLDERS);
+      const recs = await idb.all(ST_FILES);
+      const files = [];
+      for (let i = 0; i < recs.length; i++) {
+        xferProg.textContent = `書き出し中… ${i + 1} / ${recs.length}`;
+        const blob = await idb.get(ST_BLOBS, recs[i].id);
+        if (!blob) continue;
+        const text = (await idb.get(ST_TEXT, recs[i].id))?.pages ?? null;
+        files.push({ ...recs[i], blob, text });
+      }
+      if (!slots.length && !files.length) { alert('書き出す PDF がありません。'); return; }
+      const backup = xfer.buildBackup({ meta, slots, folders, files });
+      const file = new File([backup], `pdfviewer-${timestamp()}${xfer.BACKUP_EXT}`, { type: 'application/octet-stream' });
+      const canShare = !!navigator.canShare?.({ files: [file] });
+      openDialog('書き出しました', {
+        note: `タブ表示の PDF ${slots.length} 件・フォルダ ${folders.length} 個・フォルダ表示の PDF ${files.length} 件（${sizeText(file.size)}）\n\n`
+          + (canShare
+            ? '「共有」から AirDrop で相手の iPad を選んでください（ファイル App への保存も可）。\n受け取った iPad の管理者メニュー →「共有されたファイルを読み込む」で選ぶと同じ内容になります。'
+            : 'ファイルとして保存します。AirDrop やファイル App で相手の iPad に渡し、管理者メニュー →「共有されたファイルを読み込む」で選んでください。'),
+        share: canShare ? '共有（AirDrop など）' : 'ファイルに保存',
+      });
+      shareAction = async () => {
+        const r = await xfer.shareFile(file);
+        if (r === 'downloaded') $('#xfer-note').textContent += '\n\n保存しました（ダウンロード／ファイル App を確認してください）。';
+      };
+    } catch (err) {
+      console.error(err);
+      alert(`書き出しに失敗しました。\n${err.message || err}`);
+    } finally {
+      xferProg.textContent = '';
+      btn.disabled = false;
+    }
+  });
+
+  // この端末の PDF と設定をすべて消す（取り込み前）
+  async function clearAll() {
+    for (const st of [ST_SLOTS, ST_FOLDERS, ST_FILES, ST_BLOBS, ST_TEXT]) await idb.clear(st);
+    try { localStorage.removeItem(POS_KEY); localStorage.removeItem(LIB_POS_KEY); } catch (_) { /* noop */ }
+  }
+
+  async function enoughSpace(bytes) {
+    try {
+      const est = await navigator.storage?.estimate?.();
+      if (est?.quota && est.quota - (est.usage ?? 0) < bytes * 1.2) {
+        return confirm(`端末の空き容量が足りない可能性があります（必要: 約 ${sizeText(bytes)}）。続けますか？`);
+      }
+    } catch (_) { /* noop */ }
+    return true;
+  }
+
+  const finishImport = (msg) => {
+    alert(`${msg}\n画面を読み込み直します。`);
+    location.reload();
+  };
+
+  /* ---- A. 共有されたファイルを読み込む ---- */
+  $('#import-backup').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    let bk;
+    try {
+      bk = await xfer.readBackup(file);
+    } catch (err) {
+      alert(err.message || '読み込めないファイルです。');
+      return;
+    }
+    const { header, part, text } = bk;
+    const nSlots = header.slots.length;
+    const nFiles = header.files.length;
+    if (!confirm(`この端末の内容をすべて置き換えます。\n\n読み込む内容: タブ表示の PDF ${nSlots} 件・フォルダ ${header.folders.length} 個・フォルダ表示の PDF ${nFiles} 件（${sizeText(file.size)}）\n書き出し日時: ${new Date(header.created).toLocaleString()}\n\nよろしいですか？`)) return;
+    if (!(await enoughSpace(file.size))) return;
+    try {
+      xferProg.textContent = '読み込み中…';
+      await clearAll();
+      for (const s of header.slots) {
+        await idb.put(ST_SLOTS, s.key, { name: s.name, title: s.title, url: s.url ?? null, data: await part(s.data) });
+      }
+      for (const f of header.folders) await idb.put(ST_FOLDERS, f.id, f);
+      for (let i = 0; i < nFiles; i++) {
+        const { blob, text: t, thumbData, ...rec } = header.files[i];
+        xferProg.textContent = `読み込み中… ${i + 1} / ${nFiles}`;
+        await idb.put(ST_BLOBS, rec.id, await part(blob));
+        await idb.put(ST_TEXT, rec.id, { id: rec.id, pages: await text(t) });
+        await idb.put(ST_FILES, rec.id, { ...rec, thumbData: await part(thumbData) });
+      }
+      await idb.put(ST_SLOTS, META_KEY, header.meta ?? { count: state.count, mode: state.mode });
+      finishImport('読み込みました。');
+    } catch (err) {
+      console.error(err);
+      xferProg.textContent = '';
+      alert(`読み込みに失敗しました。端末の空き容量を確認し、もう一度お試しください。\n${err.message || err}`);
+    }
+  });
+
+  /* ---- C. QR コードを表示（URL から読み込んだ PDF の構成） ---- */
+  $('#btn-qr-show').addEventListener('click', async () => {
+    try {
+      const meta = (await idb.get(ST_SLOTS, META_KEY)) ?? { count: state.count, mode: state.mode };
+      const slots = await savedSlots();
+      const folders = (await idb.all(ST_FOLDERS)).sort((a, b) => a.order - b.order);
+      const recs = (await idb.all(ST_FILES)).sort((a, b) => (a.added ?? 0) - (b.added ?? 0));
+      const folderIdx = new Map(folders.map((f, i) => [f.id, i]));
+      const tabs = [];
+      for (let i = 0; i < (meta.count ?? 0); i++) {
+        const s = slots.find((x) => x.key === i);
+        tabs.push(s?.url ? [s.url, s.title] : null);
+      }
+      const files = recs.filter((r) => r.url).map((r) => [r.url, r.title, folderIdx.get(r.folderId) ?? -1]);
+      const skipped = slots.filter((s) => !s.url).length + recs.filter((r) => !r.url).length;
+      if (!files.length && !tabs.some(Boolean)) {
+        alert('URL から読み込んだ PDF がありません。\n端末から選んだ PDF は QR コードに入らないため、「書き出して共有（AirDrop など）」を使ってください。');
+        return;
+      }
+      const cfg = { v: 1, m: meta.mode, c: meta.count, t: tabs, d: folders.map((f) => f.name), f: files };
+      const link = xfer.configUrl(await xfer.encodeConfig(cfg));
+      const svg = await xfer.qrSvg(link);
+      if (!svg) {
+        alert('PDF の数が多く QR コードに収まりません。\n「書き出して共有（AirDrop など）」を使ってください。');
+        return;
+      }
+      openDialog('QR コード', {
+        body: svg,
+        note: '受け取る iPad の管理者メニュー →「QR コードを読み取る」でこのコードを読み取ってください（インターネット接続が必要です）。'
+          + (skipped ? `\n\n端末から選んだ PDF ${skipped} 件は含まれません。すべてコピーするには「書き出して共有」を使ってください。` : ''),
+        share: navigator.share ? 'リンクを共有（AirDrop など）' : '',
+      });
+      shareAction = () => navigator.share({ url: link, title: 'PDF Viewer の構成' }).catch(() => {});
+    } catch (err) {
+      console.error(err);
+      alert(`QR コードを作れませんでした。\n${err.message || err}`);
+    }
+  });
+
+  /* ---- C. QR コードを読み取る ---- */
+  $('#btn-qr-scan').addEventListener('click', async () => {
+    openDialog('QR コードを読み取る', { note: 'もう一方の iPad に表示した QR コードをカメラに映してください。' });
+    const video = $('#xfer-video');
+    video.hidden = false;
+    try {
+      stopScan = await xfer.startScan(video, async (text) => {
+        stopScan = null;
+        closeDialog();
+        const payload = xfer.configPayload(text);
+        if (!payload) { alert('このアプリの QR コードではありません。'); return; }
+        await applyConfigPayload(payload);
+      });
+    } catch (err) {
+      console.error(err);
+      closeDialog();
+      alert('カメラを使えません。設定でこのアプリ（Safari）のカメラを許可してください。');
+    }
+  });
+
+  /* 構成を取り込む: PDF をすべて取得できてから、この端末の内容を置き換える */
+  async function applyConfigPayload(payload) {
+    let cfg;
+    try { cfg = await xfer.decodeConfig(payload); } catch (err) { alert(err.message); return; }
+    const tabs = (cfg.t ?? []).filter(Boolean);
+    const files = cfg.f ?? [];
+    if (!confirm(`QR コードの構成で、この端末の内容をすべて置き換えます。\n\nタブ表示の PDF ${tabs.length} 件・フォルダ ${(cfg.d ?? []).length} 個・フォルダ表示の PDF ${files.length} 件をインターネットから取得します。\n\nよろしいですか？`)) return;
+    if (navigator.onLine === false) { alert('インターネットに接続してから行ってください。'); return; }
+    const total = tabs.length + files.length;
+    let n = 0;
+    const failed = [];
+    const get = async (url) => {
+      xferProg.textContent = `取得中… ${++n} / ${total}`;
+      try { return (await fetchPdf(url)).file; } catch (err) { failed.push(`${url}\n  → ${err.message}`); return null; }
+    };
+    const tabFiles = [];
+    for (const t of cfg.t ?? []) tabFiles.push(t ? { url: t[0], title: t[1], file: await get(t[0]) } : null);
+    const libFiles = [];
+    for (const [url, title, fi] of files) libFiles.push({ url, title, fi, file: await get(url) });
+    xferProg.textContent = '';
+    if (failed.length && !confirm(`取得できなかった PDF があります（${failed.length} 件）:\n${failed.slice(0, 5).join('\n')}${failed.length > 5 ? '\n…' : ''}\n\n取得できた分だけで置き換えますか？`)) return;
+    try {
+      await clearAll();
+      for (let i = 0; i < tabFiles.length; i++) {
+        const t = tabFiles[i];
+        if (t?.file) await idb.put(ST_SLOTS, i, { name: t.file.name, title: t.title, url: t.url, data: await t.file.arrayBuffer() });
+      }
+      await refreshLibrary();
+      const ids = [];
+      for (const name of cfg.d ?? []) ids.push((await addFolder(name)).id);
+      const items = libFiles.filter((x) => x.file).map((x) => ({ file: x.file, url: x.url, title: x.title, folderId: ids[x.fi] ?? null }));
+      if (items.length) await importFiles(items);
+      await idb.put(ST_SLOTS, META_KEY, { count: clampCount(cfg.c ?? tabFiles.length), mode: cfg.m === 'library' ? 'library' : 'tabs' });
+      finishImport('QR コードの構成を取り込みました。');
+    } catch (err) {
+      console.error(err);
+      alert(`取り込みに失敗しました。\n${err.message || err}`);
+    }
+  }
+}
+
+/* QR コードのリンク（…#cfg=…）で開かれた場合は、管理者メニューを開いたときに取り込みを確認する */
+let pendingConfig = null;
+function takeConfigFromUrl() {
+  const payload = xfer.configPayload(location.hash);
+  if (!payload) return;
+  pendingConfig = payload;
+  history.replaceState(history.state, '', location.pathname + location.search);
+}
+function notifyConfig() {
+  if (!pendingConfig) return;
+  showMessage('PDF の構成を受け取りました。\n管理者メニューを開くと取り込めます。');
+  setTimeout(() => showMessage(''), 6000);
 }
 
 /* ===================================================================
@@ -2373,6 +2680,7 @@ async function main() {
     }, 200);
   });
 
+  takeConfigFromUrl();
   setupFullscreen();
   setupAdmin();
   setupIdleReset();
@@ -2381,6 +2689,9 @@ async function main() {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   await loadMeta();
   await startMode();
+  notifyConfig();
+  // 開いたままのアプリで QR のリンクを開いた場合
+  window.addEventListener('hashchange', () => { takeConfigFromUrl(); notifyConfig(); });
 }
 
 main();
