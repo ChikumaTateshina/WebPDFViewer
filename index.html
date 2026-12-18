@@ -101,6 +101,13 @@
         </button>
       </div>
 
+      <!-- QR で名前だけ受け取った PDF などがあるときだけ表示 -->
+      <div id="missing-box" hidden>
+        <span id="missing-text"></span>
+        <label class="small-btn">見つからない PDF をまとめて選ぶ<input id="missing-files" type="file" accept="application/pdf,.pdf" multiple hidden></label>
+        <span id="missing-prog" class="lib-progress"></span>
+      </div>
+
       <section>
         <h3>表示モード</h3>
         <div id="mode-switch">

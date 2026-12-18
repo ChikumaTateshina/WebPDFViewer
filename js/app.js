@@ -196,6 +196,14 @@ class DocView {
     }, { passive: true });
   }
 
+  /* PDF 本体が無いときの表示 */
+  showMissing(name) {
+    const el = document.createElement('div');
+    el.className = 'missing';
+    el.textContent = `ファイルが見つかりません\n${name}`;
+    this.pagesEl.appendChild(el);
+  }
+
   /* 表示中のファイルとその両隣だけ描画する（メモリ節約） */
   isNear() {
     return Math.abs(this.index - state.active) <= 1;
@@ -660,7 +668,7 @@ async function restoreSlots() {
   for (let i = 0; i < state.count; i++) {
     let s = null;
     try { s = (await idb.get(ST_SLOTS, i)) || null; } catch (e) { console.error(e); }
-    if (s) s = { name: s.name, title: s.title, url: s.url, blob: pdfBlob(s.data ?? s.blob) };
+    if (s) s = { name: s.name, title: s.title, url: s.url, blob: pdfBlob(s.data ?? s.blob) }; // blob が無い = ファイルが見つからない
     state.slots.push(s);
   }
 }
@@ -724,6 +732,7 @@ async function loadViews(views) {
   await Promise.all(views.map(async (v, i) => {
     try {
       await docs[i].load(v?.blob);
+      if (v && !v.blob) docs[i].showMissing(v.name); // QR で名前だけ受け取った PDF など
     } catch (err) {
       console.error(err);
       errors.push(`${v?.name ?? ''} を表示できません`);
@@ -832,7 +841,7 @@ function updatePageInfo() {
 /* フォルダ表示で開いている PDF と同じフォルダの PDF 一覧 */
 function libSiblings() {
   const cur = state.lib.files.find((f) => f.id === state.lib.fileId);
-  return cur ? filesIn(folderKey(cur)) : [];
+  return cur ? filesIn(folderKey(cur)).filter((f) => !f.missing || f.id === cur.id) : []; // 見つからない PDF はスワイプで飛ばす
 }
 const SWIPE_DIST = 60; // ゆっくり動かしてもこの距離（px）で切替
 const MIN_FLICK = 25; // 素早く払った場合はこの距離（px）で切替
@@ -929,102 +938,146 @@ function tabsGo(dir) {
   return slideChange($('#track'), dir, () => setActive((i + n) % n));
 }
 
+/* ---- 横スワイプの共通処理 ----
+   指の操作は touch イベントで扱い、横方向と判定した時点で縦スクロールを止める。
+   （pointer イベントだと、iPad が途中で縦スクロールと判断した瞬間に pointercancel となり、
+     次のファイルが見えかけてから元に戻ってしまう）。マウス・ペンは pointer イベントで扱う。
+   handlers: start(target, x, y) → 開始するなら true / lock() 横方向に確定 / move(dx) / end(dx, v, cancelled) */
+const LOCK_DIST = 8; // 方向を判定する移動量（px）
+
+function horizontalGesture(area, handlers) {
+  let g = null; // { id, touch, sx, sy, dx, mode, samples }
+  const begin = (id, touch, x, y, target) => {
+    if (g || !handlers.start(target, x, y)) return;
+    g = { id, touch, sx: x, sy: y, dx: 0, mode: null, samples: [[performance.now(), x]] };
+  };
+  // 直近 100ms の速さ（ゆっくり動かしてから払った場合も払ったと判定）
+  const velocity = () => {
+    const now = performance.now();
+    const s = g.samples.filter(([t]) => now - t <= 100);
+    if (s.length < 2) return 0;
+    return (s[s.length - 1][1] - s[0][1]) / Math.max(1, s[s.length - 1][0] - s[0][0]);
+  };
+  const step = (x, y, e) => {
+    const mx = x - g.sx;
+    const my = y - g.sy;
+    if (!g.mode) {
+      if (Math.abs(mx) < LOCK_DIST && Math.abs(my) < LOCK_DIST) return false;
+      // 斜めの場合は横を優先（縦スクロールは縦にはっきり動かしたときだけ）
+      g.mode = Math.abs(mx) >= Math.abs(my) * 0.8 ? 'h' : 'v';
+      if (g.mode === 'v') { g = null; return false; }
+      handlers.lock();
+    }
+    if (g.touch && e.cancelable) e.preventDefault(); // 縦スクロールさせない
+    g.dx = mx;
+    g.samples.push([performance.now(), x]);
+    if (g.samples.length > 12) g.samples.shift();
+    handlers.move(mx);
+    return true;
+  };
+  const finish = (cancelled) => {
+    const cur = g;
+    if (!cur) return;
+    const v = velocity();
+    g = null;
+    if (cur.mode === 'h') handlers.end(cur.dx, v, cancelled);
+  };
+
+  // 指（touch）
+  area.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) { finish(true); return; } // 2 本目の指（ピンチ）で取り消し
+    const t = e.changedTouches[0];
+    begin(t.identifier, true, t.clientX, t.clientY, e.target);
+  }, { passive: true });
+  area.addEventListener('touchmove', (e) => {
+    if (!g?.touch) return;
+    const t = [...e.changedTouches].find((c) => c.identifier === g.id);
+    if (t) step(t.clientX, t.clientY, e);
+  }, { passive: false });
+  area.addEventListener('touchend', (e) => {
+    if (g?.touch && [...e.changedTouches].some((c) => c.identifier === g.id)) finish(false);
+  });
+  area.addEventListener('touchcancel', () => { if (g?.touch) finish(true); });
+
+  // マウス・ペン
+  area.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    begin(e.pointerId, false, e.clientX, e.clientY, e.target);
+  });
+  area.addEventListener('pointermove', (e) => {
+    if (!g || g.touch || e.pointerId !== g.id) return;
+    const locked = !!g.mode;
+    if (step(e.clientX, e.clientY, e) && !locked) {
+      try { area.setPointerCapture(e.pointerId); } catch (_) { /* noop */ }
+    }
+  });
+  area.addEventListener('pointerup', (e) => { if (g && !g.touch && e.pointerId === g.id) finish(false); });
+  area.addEventListener('pointercancel', (e) => { if (g && !g.touch && e.pointerId === g.id) finish(true); });
+
+  return { cancel: () => finish(true) };
+}
+
 function setupSwipe() {
   const area = $('#viewers');
   const track = $('#track');
   let kind = null; // 'tabs': タブ切替 / 'file': フォルダ内の PDF 切替 / 'edge-left' 'edge-right': 一覧へ戻る
-  let id = null;
-  let sx = 0;
-  let sy = 0;
-  let dx = 0;
-  let t0 = 0;
-  let mode = null; // 'h' | 'v'
 
   const snapBack = () => {
     resetSlideStyle(track);
     track.style.transform = `translate3d(${(-state.active * 100) / Math.max(1, state.docs.length)}%, 0, 0)`;
   };
-  // ピンチが始まったらスワイプを取り消す
-  cancelSwipe = () => {
-    if (id === null) return;
-    id = null;
-    if (mode === 'h') snapBack();
-    mode = null;
-  };
 
-  area.addEventListener('pointerdown', (e) => {
-    if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || navBusy || pinching) return;
-    if (state.docs[state.active]?.zoom > 1) return; // 拡大中は横スワイプで表示位置を動かす
-    const rect = area.getBoundingClientRect();
-    if (libFileOpen() && e.clientX - rect.left <= EDGE_WIDTH) kind = 'edge-left';
-    else if (libFileOpen() && rect.right - e.clientX <= EDGE_WIDTH) kind = 'edge-right';
-    else if (libFileSwipe()) kind = 'file';
-    else if (state.mode === 'tabs' && state.docs.length > 1) kind = 'tabs';
-    else return;
-    id = e.pointerId;
-    sx = e.clientX;
-    sy = e.clientY;
-    dx = 0;
-    t0 = performance.now();
-    mode = null;
-  });
-
-  area.addEventListener('pointermove', (e) => {
-    if (e.pointerId !== id || pinching) return;
-    const mx = e.clientX - sx;
-    const my = e.clientY - sy;
-    if (!mode) {
-      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
-      mode = Math.abs(mx) > Math.abs(my) * 1.2 ? 'h' : 'v';
-      if (mode === 'h') {
-        track.classList.add('dragging');
-        try { area.setPointerCapture(id); } catch (_) { /* noop */ }
+  const gesture = horizontalGesture(area, {
+    start(target, x) {
+      if (target.closest('#toc-btn, #tab-search') || libraryVisible() || navBusy || pinching) return false;
+      if (state.docs[state.active]?.zoom > 1) return false; // 拡大中は横スワイプで表示位置を動かす
+      const rect = area.getBoundingClientRect();
+      if (libFileOpen() && x - rect.left <= EDGE_WIDTH) kind = 'edge-left';
+      else if (libFileOpen() && rect.right - x <= EDGE_WIDTH) kind = 'edge-right';
+      else if (libFileSwipe()) kind = 'file';
+      else if (state.mode === 'tabs' && state.docs.length > 1) kind = 'tabs';
+      else return false;
+      return true;
+    },
+    lock() {
+      track.classList.add('dragging');
+    },
+    move(dx) {
+      const w = area.clientWidth;
+      if (kind === 'tabs') {
+        // 最初と最後のファイルの外側は巡回するので抵抗はつけない
+        track.style.transform = `translate3d(${-state.active * w + dx}px, 0, 0)`;
+        return;
       }
-    }
-    if (mode !== 'h') return;
-    dx = mx;
-    const w = area.clientWidth;
-    if (kind === 'tabs') {
-      // 最初と最後のファイルの外側は巡回するので抵抗はつけない
-      track.style.transform = `translate3d(${-state.active * w + dx}px, 0, 0)`;
-      return;
-    }
-    let x = dx;
-    if (kind === 'edge-left') x = Math.max(0, dx);
-    if (kind === 'edge-right') x = Math.min(0, dx);
-    track.style.transform = `translate3d(${x}px, 0, 0)`;
-    track.style.opacity = String(1 - Math.min(0.6, Math.abs(x) / w));
-  });
-
-  const end = (e) => {
-    if (e.pointerId !== id) return;
-    id = null;
-    if (mode !== 'h') return;
-    // ブラウザに操作を取られた（中断）場合は確定せず元に戻す
-    if (e.type === 'pointercancel') { snapBack(); return; }
-    track.classList.remove('dragging');
-    const v = dx / Math.max(1, performance.now() - t0); // px/ms
-    // 一定距離動かすか、短くても素早く払ったら確定
-    const dir = swipeDir(dx, v);
-    const toNext = dir === 1;
-    const toPrev = dir === -1;
-    if (kind === 'edge-left') {
-      if (toPrev) edgeBack('left'); else snapBack();
-    } else if (kind === 'edge-right') {
-      if (toNext) edgeBack('right'); else snapBack();
-    } else if (kind === 'file') {
-      if (toNext) slideToFile(1);
-      else if (toPrev) slideToFile(-1);
-      else snapBack();
-    } else {
-      if (toNext) tabsGo(1);
+      let x = dx;
+      if (kind === 'edge-left') x = Math.max(0, dx);
+      if (kind === 'edge-right') x = Math.min(0, dx);
+      track.style.transform = `translate3d(${x}px, 0, 0)`;
+      track.style.opacity = String(1 - Math.min(0.6, Math.abs(x) / w));
+    },
+    end(dx, v, cancelled) {
+      // 中断（ピンチ開始など）は確定せず元に戻す
+      if (cancelled) { snapBack(); return; }
+      track.classList.remove('dragging');
+      // 一定距離動かすか、短くても素早く払ったら確定
+      const dir = swipeDir(dx, v);
+      const toNext = dir === 1;
+      const toPrev = dir === -1;
+      if (kind === 'edge-left') {
+        if (toPrev) edgeBack('left'); else snapBack();
+      } else if (kind === 'edge-right') {
+        if (toNext) edgeBack('right'); else snapBack();
+      } else if (kind === 'file') {
+        if (toNext) slideToFile(1);
+        else if (toPrev) slideToFile(-1);
+        else snapBack();
+      } else if (toNext) tabsGo(1);
       else if (toPrev) tabsGo(-1);
       else snapBack();
-    }
-  };
-  area.addEventListener('pointerup', end);
-  area.addEventListener('pointercancel', end);
+    },
+  });
+  // ピンチが始まったらスワイプを取り消す
+  cancelSwipe = gesture.cancel;
 
   // 外付けキーボードの左右キー
   document.addEventListener('keydown', (e) => {
@@ -1419,6 +1472,9 @@ function fileCard({ file, page, hits, snippet }, searching) {
     img.src = thumbUrl(thumbBlob(file));
     img.alt = '';
     thumb.appendChild(img);
+  } else if (file.missing) {
+    thumb.classList.add('missing');
+    thumb.textContent = 'ファイルが\n見つかりません';
   }
   const name = document.createElement('div');
   name.className = 'name';
@@ -1499,7 +1555,11 @@ async function openLibFile(fileId, page = null) {
   let blob = null;
   try { blob = pdfBlob(await idb.get(ST_BLOBS, fileId)); } catch (e) { console.error(e); }
   if (seq !== openSeq) return; // 続けて別のファイルが開かれた
-  if (!blob) { showMessage(`${file.name} を読み込めません`); return; }
+  if (!blob) {
+    showMessage(`ファイルが見つかりません\n${file.title}（${file.name}）`);
+    setTimeout(() => showMessage(''), 4000);
+    return;
+  }
   $('#lib-search').blur();
   if (libraryVisible()) state.lib.gridScroll = $('#library').scrollTop; // 一覧から開いたときだけ記録
   if (!state.lib.query) state.lib.folderId = folderKey(file);
@@ -1534,64 +1594,31 @@ function slideToFolder(dir) {
 function setupLibrarySwipe() {
   const area = $('#library');
   const grid = $('#lib-grid');
-  let id = null;
-  let sx = 0;
-  let sy = 0;
-  let dx = 0;
-  let t0 = 0;
-  let mode = null; // 'h' | 'v'
   let suppressClick = false;
 
-  area.addEventListener('pointerdown', (e) => {
-    if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  horizontalGesture(area, {
     // 検索中は結果が全フォルダにまたがるのでスワイプ切替しない
-    if (navBusy || e.target.closest('#lib-search') || cleanText(state.lib.query) || visibleFolders().length < 2) return;
-    id = e.pointerId;
-    sx = e.clientX;
-    sy = e.clientY;
-    dx = 0;
-    t0 = performance.now();
-    mode = null;
-  });
-
-  area.addEventListener('pointermove', (e) => {
-    if (e.pointerId !== id) return;
-    const mx = e.clientX - sx;
-    const my = e.clientY - sy;
-    if (!mode) {
-      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
-      mode = Math.abs(mx) > Math.abs(my) * 1.2 ? 'h' : 'v';
-      if (mode === 'h') {
-        grid.style.transition = 'none';
-        try { area.setPointerCapture(id); } catch (_) { /* noop */ }
+    start: (target) => !(navBusy || target.closest('#lib-search') || cleanText(state.lib.query) || visibleFolders().length < 2),
+    lock() {
+      grid.style.transition = 'none';
+    },
+    move(dx) {
+      grid.style.transform = `translate3d(${dx}px, 0, 0)`;
+      grid.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / area.clientWidth));
+    },
+    end(dx, v, cancelled) {
+      suppressClick = true; // スワイプ後のタップでカードが開かないように
+      setTimeout(() => { suppressClick = false; }, 400);
+      const dir = cancelled ? 0 : swipeDir(dx, v);
+      if (dir) slideToFolder(dir);
+      else {
+        grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
+        grid.style.transform = '';
+        grid.style.opacity = '';
+        setTimeout(() => { if (!navBusy) resetSlideStyle(grid); }, 220);
       }
-    }
-    if (mode !== 'h') return;
-    dx = mx;
-    const w = area.clientWidth;
-    grid.style.transform = `translate3d(${dx}px, 0, 0)`;
-    grid.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / w));
+    },
   });
-
-  const end = (e) => {
-    if (e.pointerId !== id) return;
-    id = null;
-    if (mode !== 'h') return;
-    suppressClick = true; // スワイプ後のタップでカードが開かないように
-    setTimeout(() => { suppressClick = false; }, 400);
-    const v = dx / Math.max(1, performance.now() - t0);
-    // ブラウザに操作を取られた（中断）場合は確定せず元に戻す
-    const dir = e.type === 'pointercancel' ? 0 : swipeDir(dx, v);
-    if (dir) slideToFolder(dir);
-    else {
-      grid.style.transition = 'transform 0.2s ease-out, opacity 0.2s';
-      grid.style.transform = '';
-      grid.style.opacity = '';
-      setTimeout(() => { if (!navBusy) resetSlideStyle(grid); }, 220);
-    }
-  };
-  area.addEventListener('pointerup', end);
-  area.addEventListener('pointercancel', end);
   area.addEventListener('click', (e) => {
     if (suppressClick) { e.stopPropagation(); e.preventDefault(); }
   }, true);
@@ -1872,7 +1899,7 @@ function setupAdmin() {
         <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
         <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
         <div class="url-row"><input class="slot-url" type="url" inputmode="url" placeholder="または PDF の URL"><button class="small-btn slot-url-btn">URL から取得</button></div>`;
-      el.querySelector('.slot-file').textContent = s ? `${s.name}（${sizeText(s.blob.size)}）` : '未選択';
+      el.querySelector('.slot-file').textContent = s ? `${s.name}（${s.blob ? sizeText(s.blob.size) : 'ファイルが見つかりません'}）` : '未選択';
       // 並べ替え・削除（削除するとタブが 1 つ減り、後ろのタブが詰まる）
       const head = el.querySelector('.slot-head');
       const up = smallBtn('↑', () => moveSlot(i, -1));
@@ -1897,7 +1924,7 @@ function setupAdmin() {
           el.querySelector('.slot-title').value = title;
         } catch (err) {
           const cur = pending[i];
-          fileEl.textContent = cur ? `${cur.name}（${sizeText(cur.blob.size)}）` : '未選択';
+          fileEl.textContent = cur ? `${cur.name}（${cur.blob ? sizeText(cur.blob.size) : 'ファイルが見つかりません'}）` : '未選択';
           alert(err.message);
         } finally {
           btn.disabled = false;
@@ -1952,7 +1979,7 @@ function setupAdmin() {
     }
     for (let i = 0; i < maxFiles(); i++) {
       if (next[i]) {
-        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, url: next[i].url ?? null, data: await next[i].blob.arrayBuffer() });
+        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, url: next[i].url ?? null, data: next[i].blob ? await next[i].blob.arrayBuffer() : null });
       } else {
         await idb.del(ST_SLOTS, i); // 使わない枠は削除して容量を空ける
       }
@@ -2018,6 +2045,17 @@ function setupAdmin() {
     });
   }
 
+  // 見つからない PDF（フォルダ表示）に端末の PDF を割り当てる
+  async function assignLibFile(file, f) {
+    const buf = await f.arrayBuffer();
+    let info = { thumbData: null, pages: 0, texts: [] };
+    try { info = await analyzePdf(buf); } catch (e) { console.warn('PDF の解析に失敗', f.name, e); }
+    await idb.put(ST_BLOBS, file.id, buf);
+    await idb.put(ST_TEXT, file.id, { id: file.id, pages: info.texts });
+    await idb.put(ST_FILES, file.id, { ...file, name: f.name, size: f.size, pages: info.pages, thumbData: info.thumbData, missing: false });
+    libChanged = true;
+  }
+
   function fileRow(file) {
     const row = document.createElement('div');
     row.className = 'lib-file';
@@ -2051,6 +2089,34 @@ function setupAdmin() {
     const sel = folderSelect(file.folderId);
     sel.addEventListener('change', () => moveFiles([file.id], sel.value));
     row.append(check, img, title, sel);
+    if (file.missing) {
+      // QR で名前だけ受け取った PDF: ここで端末の PDF を選ぶと差し替わる
+      row.classList.add('missing');
+      const note = document.createElement('div');
+      note.className = 'lib-missing';
+      const label = document.createElement('label');
+      label.className = 'small-btn';
+      label.textContent = 'PDF を選択';
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'application/pdf,.pdf';
+      input.hidden = true;
+      input.addEventListener('change', async () => {
+        const f = input.files?.[0];
+        if (!f) return;
+        try {
+          await assignLibFile(file, f);
+          await renderLibAdmin();
+          await updateMissingBox();
+        } catch (err) {
+          console.error(err);
+          alert('読み込めませんでした。端末の空き容量を確認してください。');
+        }
+      });
+      label.appendChild(input);
+      note.append(`ファイルが見つかりません（${file.name}）`, label);
+      row.appendChild(note);
+    }
     return row;
   }
 
@@ -2321,6 +2387,7 @@ function setupAdmin() {
     showModeSection();
     if (state.mode === 'library') await renderLibAdmin();
     updateStatus();
+    await updateMissingBox();
     panel.hidden = false;
     // QR のリンク（#cfg=）から開かれていたら取り込みを確認
     if (pendingConfig) {
@@ -2333,8 +2400,8 @@ function setupAdmin() {
     panel.hidden = true;
     state.adminOpen = false;
     state.refreshFullscreenOverlay();
-    // フォルダ表示の内容を変えていたら一覧を更新
-    if (libChanged && state.mode === 'library') {
+    // フォルダ表示の内容（や見つからない PDF の割り当て）を変えていたら表示を更新
+    if (libChanged) {
       libChanged = false;
       await startMode();
     }
@@ -2429,12 +2496,11 @@ function setupAdmin() {
       const files = [];
       for (let i = 0; i < recs.length; i++) {
         xferProg.textContent = `書き出し中… ${i + 1} / ${recs.length}`;
-        const blob = await idb.get(ST_BLOBS, recs[i].id);
-        if (!blob) continue;
+        const blob = (await idb.get(ST_BLOBS, recs[i].id)) ?? null; // 見つからない PDF は名前だけ
         const text = (await idb.get(ST_TEXT, recs[i].id))?.pages ?? null;
         files.push({ ...recs[i], blob, text });
       }
-      if (!slots.length && !files.length) { alert('書き出す PDF がありません。'); return; }
+      if (!slots.length && !recs.length) { alert('書き出す PDF がありません。'); return; }
       const backup = xfer.buildBackup({ meta, slots, folders, files });
       const file = new File([backup], `pdfviewer-${timestamp()}${xfer.BACKUP_EXT}`, { type: 'application/octet-stream' });
       const canShare = !!navigator.canShare?.({ files: [file] });
@@ -2506,7 +2572,7 @@ function setupAdmin() {
       for (let i = 0; i < nFiles; i++) {
         const { blob, text: t, thumbData, ...rec } = header.files[i];
         xferProg.textContent = `読み込み中… ${i + 1} / ${nFiles}`;
-        await idb.put(ST_BLOBS, rec.id, await part(blob));
+        if (blob) await idb.put(ST_BLOBS, rec.id, await part(blob));
         await idb.put(ST_TEXT, rec.id, { id: rec.id, pages: await text(t) });
         await idb.put(ST_FILES, rec.id, { ...rec, thumbData: await part(thumbData) });
       }
@@ -2519,7 +2585,76 @@ function setupAdmin() {
     }
   });
 
-  /* ---- C. QR コードを表示（URL から読み込んだ PDF の構成） ---- */
+  /* ---- 見つからない PDF をまとめて割り当て（ファイル名が一致するものを自動で） ---- */
+  const normName = (n) => String(n || '').normalize('NFC').trim().toLowerCase();
+
+  async function missingLib() {
+    return (await idb.all(ST_FILES)).filter((f) => f.missing);
+  }
+  function missingTabs() {
+    const n = clampCount(countSel.value);
+    const list = [];
+    for (let i = 0; i < n; i++) if (pending[i] && !pending[i].blob) list.push(i);
+    return list;
+  }
+
+  async function updateMissingBox() {
+    const n = missingTabs().length + (await missingLib()).length;
+    $('#missing-box').hidden = n === 0;
+    $('#missing-text').textContent = `ファイルが見つからない PDF が ${n} 件あります。同じファイル名の PDF をまとめて選ぶと自動で割り当てます。`;
+  }
+
+  $('#missing-files').addEventListener('change', async (e) => {
+    const picked = [...e.target.files];
+    e.target.value = '';
+    if (!picked.length) return;
+    const byName = new Map(picked.map((f) => [normName(f.name), f]));
+    const used = new Set();
+    const prog = $('#missing-prog');
+    let assigned = 0;
+    try {
+      // タブ表示（編集中の内容と、保存済みの内容の両方に反映）
+      for (const i of missingTabs()) {
+        const s = pending[i];
+        const f = byName.get(normName(s.name));
+        if (!f) continue;
+        const buf = await f.arrayBuffer();
+        pending[i] = { ...s, name: f.name, blob: new Blob([buf], { type: 'application/pdf' }) };
+        const saved = await idb.get(ST_SLOTS, i);
+        if (saved && !(saved.data ?? saved.blob) && normName(saved.name) === normName(s.name)) {
+          await idb.put(ST_SLOTS, i, { ...saved, name: f.name, data: buf });
+        }
+        used.add(f);
+        assigned++;
+        libChanged = true;
+      }
+      // フォルダ表示
+      const recs = await missingLib();
+      for (let k = 0; k < recs.length; k++) {
+        const f = byName.get(normName(recs[k].name));
+        if (!f) continue;
+        prog.textContent = `割り当て中… ${k + 1} / ${recs.length}`;
+        await assignLibFile(recs[k], f);
+        used.add(f);
+        assigned++;
+      }
+    } catch (err) {
+      console.error(err);
+      alert(`割り当て中にエラーが発生しました。端末の空き容量を確認してください。\n${err.message || err}`);
+    }
+    prog.textContent = '';
+    renderSlots();
+    await renderLibAdmin();
+    await updateMissingBox();
+    const rest = [...missingTabs().map((i) => pending[i].name), ...(await missingLib()).map((f) => f.name)];
+    const unused = picked.filter((f) => !used.has(f)).map((f) => f.name);
+    const list = (a) => a.slice(0, 8).join('\n') + (a.length > 8 ? `\n…ほか ${a.length - 8} 件` : '');
+    alert(`${assigned} 件を割り当てました。`
+      + (rest.length ? `\n\nまだ見つからない PDF（${rest.length} 件）:\n${list(rest)}` : '\n\n見つからない PDF はありません。')
+      + (unused.length ? `\n\n名前が一致しなかったファイル（${unused.length} 件）:\n${list(unused)}` : ''));
+  });
+
+  /* ---- C. QR コードを表示（構成。URL の PDF は URL、端末の PDF は名前だけ） ---- */
   $('#btn-qr-show').addEventListener('click', async () => {
     try {
       const meta = (await idb.get(ST_SLOTS, META_KEY)) ?? { count: state.count, mode: state.mode };
@@ -2530,12 +2665,17 @@ function setupAdmin() {
       const tabs = [];
       for (let i = 0; i < (meta.count ?? 0); i++) {
         const s = slots.find((x) => x.key === i);
-        tabs.push(s?.url ? [s.url, s.title] : null);
+        // URL の PDF は URL、端末から選んだ PDF は名前だけ（0 = URL なし）
+        tabs.push(s ? (s.url ? [s.url, s.title] : [0, s.title, s.name]) : null);
       }
-      const files = recs.filter((r) => r.url).map((r) => [r.url, r.title, folderIdx.get(r.folderId) ?? -1]);
-      const skipped = slots.filter((s) => !s.url).length + recs.filter((r) => !r.url).length;
+      const files = recs.map((r) => {
+        const fi = folderIdx.get(r.folderId) ?? -1;
+        return r.url ? [r.url, r.title, fi] : [0, r.title, fi, r.name];
+      });
+      const local = tabs.filter((t) => t && !t[0]).length + files.filter((f) => !f[0]).length;
+      const remote = tabs.filter((t) => t && t[0]).length + files.filter((f) => f[0]).length;
       if (!files.length && !tabs.some(Boolean)) {
-        alert('URL から読み込んだ PDF がありません。\n端末から選んだ PDF は QR コードに入らないため、「書き出して共有（AirDrop など）」を使ってください。');
+        alert('送る PDF がありません。');
         return;
       }
       const cfg = { v: 1, m: meta.mode, c: meta.count, t: tabs, d: folders.map((f) => f.name), f: files };
@@ -2547,8 +2687,8 @@ function setupAdmin() {
       }
       openDialog('QR コード', {
         body: svg,
-        note: '受け取る iPad の管理者メニュー →「QR コードを読み取る」でこのコードを読み取ってください（インターネット接続が必要です）。'
-          + (skipped ? `\n\n端末から選んだ PDF ${skipped} 件は含まれません。すべてコピーするには「書き出して共有」を使ってください。` : ''),
+        note: `受け取る iPad の管理者メニュー →「QR コードを読み取る」でこのコードを読み取ってください${remote ? '（URL の PDF を取得するためインターネット接続が必要です）' : ''}。`
+          + (local ? `\n\n端末から選んだ PDF ${local} 件は、名前と分類だけが送られます。受け取った iPad では「ファイルが見つかりません」と表示されるので、その管理者メニューで PDF を選び直してください（PDF ごと送るには「書き出して共有」を使ってください）。` : ''),
         share: navigator.share ? 'リンクを共有（AirDrop など）' : '',
       });
       shareAction = () => navigator.share({ url: link, title: 'PDF Viewer の構成' }).catch(() => {});
@@ -2584,34 +2724,58 @@ function setupAdmin() {
     try { cfg = await xfer.decodeConfig(payload); } catch (err) { alert(err.message); return; }
     const tabs = (cfg.t ?? []).filter(Boolean);
     const files = cfg.f ?? [];
-    if (!confirm(`QR コードの構成で、この端末の内容をすべて置き換えます。\n\nタブ表示の PDF ${tabs.length} 件・フォルダ ${(cfg.d ?? []).length} 個・フォルダ表示の PDF ${files.length} 件をインターネットから取得します。\n\nよろしいですか？`)) return;
-    if (navigator.onLine === false) { alert('インターネットに接続してから行ってください。'); return; }
-    const total = tabs.length + files.length;
+    const remote = tabs.filter((t) => t[0]).length + files.filter((f) => f[0]).length;
+    if (!confirm(`QR コードの構成で、この端末の内容をすべて置き換えます。\n\nタブ表示の PDF ${tabs.length} 件・フォルダ ${(cfg.d ?? []).length} 個・フォルダ表示の PDF ${files.length} 件${remote ? `（うち ${remote} 件をインターネットから取得）` : ''}\n\nよろしいですか？`)) return;
     let n = 0;
-    const failed = [];
+    let failed = 0;
+    // URL の PDF を取得（取得できなければ「ファイルが見つかりません」として名前だけ登録）
     const get = async (url) => {
-      xferProg.textContent = `取得中… ${++n} / ${total}`;
-      try { return (await fetchPdf(url)).file; } catch (err) { failed.push(`${url}\n  → ${err.message}`); return null; }
+      if (!url) return null;
+      xferProg.textContent = `取得中… ${++n} / ${remote}`;
+      try { return (await fetchPdf(url)).file; } catch (err) { console.warn(url, err); failed++; return null; }
+    };
+    const nameOf = (url, name, title) => {
+      if (name) return name;
+      try { const last = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); if (last) return last; } catch (_) { /* noop */ }
+      return `${title || 'PDF'}.pdf`;
     };
     const tabFiles = [];
-    for (const t of cfg.t ?? []) tabFiles.push(t ? { url: t[0], title: t[1], file: await get(t[0]) } : null);
+    for (const t of cfg.t ?? []) tabFiles.push(t ? { url: t[0] || null, title: t[1], name: nameOf(t[0], t[2], t[1]), file: await get(t[0]) } : null);
     const libFiles = [];
-    for (const [url, title, fi] of files) libFiles.push({ url, title, fi, file: await get(url) });
+    for (const [url, title, fi, name] of files) libFiles.push({ url: url || null, title, fi, name: nameOf(url, name, title), file: await get(url) });
     xferProg.textContent = '';
-    if (failed.length && !confirm(`取得できなかった PDF があります（${failed.length} 件）:\n${failed.slice(0, 5).join('\n')}${failed.length > 5 ? '\n…' : ''}\n\n取得できた分だけで置き換えますか？`)) return;
+    let missing = 0;
     try {
       await clearAll();
       for (let i = 0; i < tabFiles.length; i++) {
         const t = tabFiles[i];
-        if (t?.file) await idb.put(ST_SLOTS, i, { name: t.file.name, title: t.title, url: t.url, data: await t.file.arrayBuffer() });
+        if (!t) continue;
+        if (t.file) {
+          await idb.put(ST_SLOTS, i, { name: t.file.name, title: t.title, url: t.url, data: await t.file.arrayBuffer() });
+        } else {
+          missing++;
+          await idb.put(ST_SLOTS, i, { name: t.name, title: t.title, url: t.url, data: null });
+        }
       }
       await refreshLibrary();
       const ids = [];
       for (const name of cfg.d ?? []) ids.push((await addFolder(name)).id);
+      const added = Date.now();
+      for (let i = 0; i < libFiles.length; i++) {
+        const x = libFiles[i];
+        if (x.file) continue;
+        missing++;
+        const id = newId();
+        await idb.put(ST_FILES, id, {
+          id, folderId: ids[x.fi] ?? null, name: x.name, title: x.title, size: 0, url: x.url,
+          pages: 0, thumbData: null, added: added + i, missing: true,
+        });
+      }
       const items = libFiles.filter((x) => x.file).map((x) => ({ file: x.file, url: x.url, title: x.title, folderId: ids[x.fi] ?? null }));
       if (items.length) await importFiles(items);
       await idb.put(ST_SLOTS, META_KEY, { count: clampCount(cfg.c ?? tabFiles.length), mode: cfg.m === 'library' ? 'library' : 'tabs' });
-      finishImport('QR コードの構成を取り込みました。');
+      finishImport('QR コードの構成を取り込みました。'
+        + (missing ? `\n\nPDF ${missing} 件は「ファイルが見つかりません」と表示されます${failed ? `（うち ${failed} 件は URL から取得できませんでした）` : ''}。管理者メニューでその PDF を選び直してください。` : ''));
     } catch (err) {
       console.error(err);
       alert(`取り込みに失敗しました。\n${err.message || err}`);

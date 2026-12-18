@@ -1129,3 +1129,56 @@ button {
 .xfer-actions button.primary {
   background: #3b82f6;
 }
+
+/* ---------- ファイルが見つからない PDF（QR で名前だけ受け取ったものなど） ---------- */
+.pages .missing {
+  margin-top: 30vh;
+  color: #aaa;
+  font-size: 18px;
+  line-height: 1.6;
+  text-align: center;
+  white-space: pre-line;
+}
+
+.lib-card .thumb.missing {
+  color: #888;
+  font-size: 13px;
+  text-align: center;
+  white-space: pre-line;
+}
+
+.lib-file.missing {
+  flex-wrap: wrap;
+}
+
+.lib-missing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-basis: 100%;
+  font-size: 14px;
+  color: #f0a35e;
+}
+
+/* 見つからない PDF の一括割り当て（管理者メニュー上部） */
+#missing-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+  padding: 12px;
+  border: 1px solid #f0a35e;
+  border-radius: 10px;
+  color: #f0a35e;
+  font-size: 14px;
+}
+
+#missing-box[hidden] {
+  display: none;
+}
+
+#missing-text {
+  flex-basis: 100%;
+}
