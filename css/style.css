@@ -49,12 +49,18 @@ button {
   flex: none;
   min-height: calc(var(--tab-height) + var(--safe-top));
   padding: var(--safe-top) 88px 0;
-  display: grid;
-  /* 1 段に最大 3 つ。4 つ以上は複数段に積む（列数は app.js が設定） */
-  grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+  /* 1 段に最大 3 つ。4 つ以上は複数段に積む（列数は app.js が設定）。
+     数が足りない段（例: 3+2 の 2 つの段）は中央に寄せる */
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   background: var(--bg);
   border-bottom: 1px solid #333;
   z-index: 10;
+}
+
+#tabs > .tab, #libtabs > .tab {
+  flex: 0 0 calc(100% / var(--cols, 2));
 }
 
 .tab {

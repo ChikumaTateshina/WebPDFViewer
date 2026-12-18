@@ -643,7 +643,7 @@ const asBlob = (v, type) => (v == null ? null : v instanceof Blob ? v : new Blob
 const pdfBlob = (v) => asBlob(v, 'application/pdf');
 const thumbBlob = (file) => asBlob(file.thumbData ?? file.thumb, 'image/jpeg');
 
-const maxFiles = () => Math.max(1, Number(state.config.maxFiles) || 8);
+const maxFiles = () => Math.max(1, Number(state.config.maxFiles) || 9);
 const clampCount = (n) => Math.min(maxFiles(), Math.max(1, Math.floor(Number(n)) || 1));
 
 async function loadMeta() {
@@ -2657,7 +2657,7 @@ async function main() {
     adminPinSha256: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4', // 1234
     defaultMode: 'tabs',
     defaultFileCount: 2,
-    maxFiles: 8,
+    maxFiles: 9,
     ...state.config,
   };
   if (state.config.title) document.title = state.config.title;
