@@ -654,14 +654,30 @@ const thumbBlob = (file) => asBlob(file.thumbData ?? file.thumb, 'image/jpeg');
 const maxFiles = () => Math.max(1, Number(state.config.maxFiles) || 9);
 const clampCount = (n) => Math.min(maxFiles(), Math.max(1, Math.floor(Number(n)) || 1));
 
+/* ---- 画面の明るさ（system: 端末の設定に合わせる / light / dark） ---- */
+const THEME_KEY = 'webpdfviewer.theme';
+const THEMES = ['system', 'light', 'dark'];
+const lightMedia = matchMedia('(prefers-color-scheme: light)');
+function applyTheme() {
+  const pref = state.theme ?? 'system';
+  const light = pref === 'light' || (pref === 'system' && lightMedia.matches);
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', light ? '#f4f4f4' : '#111111');
+  try { localStorage.setItem(THEME_KEY, pref); } catch (_) { /* noop */ } // 次回起動時の最初の描画用
+}
+lightMedia.addEventListener?.('change', () => { if ((state.theme ?? 'system') === 'system') applyTheme(); });
+
 async function loadMeta() {
   let meta = null;
   try { meta = await idb.get(ST_SLOTS, META_KEY); } catch (e) { console.error(e); }
   state.count = clampCount(meta?.count ?? state.config.defaultFileCount ?? 2);
   state.mode = (meta?.mode ?? state.config.defaultMode) === 'library' ? 'library' : 'tabs';
+  const theme = meta?.theme ?? state.config.defaultTheme;
+  state.theme = THEMES.includes(theme) ? theme : 'system';
+  applyTheme();
 }
 
-const saveMeta = () => idb.put(ST_SLOTS, META_KEY, { count: state.count, mode: state.mode });
+const saveMeta = () => idb.put(ST_SLOTS, META_KEY, { count: state.count, mode: state.mode, theme: state.theme ?? 'system' });
 
 async function restoreSlots() {
   state.slots = [];
@@ -1852,6 +1868,13 @@ function setupAdmin() {
   const panel = $('#admin-panel');
   const modeRadios = [...panel.querySelectorAll('input[name=mode]')];
   const selectedMode = () => modeRadios.find((r) => r.checked)?.value ?? 'tabs';
+  // 画面の明るさはすぐ反映・保存
+  const themeRadios = [...panel.querySelectorAll('input[name=theme]')];
+  themeRadios.forEach((r) => r.addEventListener('change', async () => {
+    state.theme = r.value;
+    applyTheme();
+    try { await saveMeta(); } catch (e) { console.error(e); }
+  }));
   let libChanged = false;
 
   function showModeSection() {
@@ -2380,6 +2403,7 @@ function setupAdmin() {
     state.adminOpen = true;
     libChanged = false;
     modeRadios.forEach((r) => { r.checked = r.value === state.mode; });
+    themeRadios.forEach((r) => { r.checked = r.value === (state.theme ?? 'system'); });
     if (state.mode !== 'tabs') await restoreSlots(); // タブ設定欄用に読み込み
     pending = state.slots.map((s) => (s ? { ...s } : null));
     countSel.value = String(state.count);
@@ -2678,7 +2702,7 @@ function setupAdmin() {
         alert('送る PDF がありません。');
         return;
       }
-      const cfg = { v: 1, m: meta.mode, c: meta.count, t: tabs, d: folders.map((f) => f.name), f: files };
+      const cfg = { v: 1, m: meta.mode, c: meta.count, th: meta.theme ?? 'system', t: tabs, d: folders.map((f) => f.name), f: files };
       const link = xfer.configUrl(await xfer.encodeConfig(cfg));
       const svg = await xfer.qrSvg(link);
       if (!svg) {
@@ -2773,7 +2797,11 @@ function setupAdmin() {
       }
       const items = libFiles.filter((x) => x.file).map((x) => ({ file: x.file, url: x.url, title: x.title, folderId: ids[x.fi] ?? null }));
       if (items.length) await importFiles(items);
-      await idb.put(ST_SLOTS, META_KEY, { count: clampCount(cfg.c ?? tabFiles.length), mode: cfg.m === 'library' ? 'library' : 'tabs' });
+      await idb.put(ST_SLOTS, META_KEY, {
+        count: clampCount(cfg.c ?? tabFiles.length),
+        mode: cfg.m === 'library' ? 'library' : 'tabs',
+        theme: THEMES.includes(cfg.th) ? cfg.th : (state.theme ?? 'system'),
+      });
       finishImport('QR コードの構成を取り込みました。'
         + (missing ? `\n\nPDF ${missing} 件は「ファイルが見つかりません」と表示されます${failed ? `（うち ${failed} 件は URL から取得できませんでした）` : ''}。管理者メニューでその PDF を選び直してください。` : ''));
     } catch (err) {
@@ -2820,6 +2848,7 @@ async function main() {
     adminHoldSeconds: 3,
     adminPinSha256: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4', // 1234
     defaultMode: 'tabs',
+    defaultTheme: 'system',
     defaultFileCount: 2,
     maxFiles: 9,
     ...state.config,

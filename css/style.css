@@ -1,10 +1,73 @@
 :root {
+  /* ダーク（既定）。ライトは html[data-theme="light"] で上書き */
+  color-scheme: dark;
   --bg: #111;
   --text: #f2f2f2;
+  --strong: #fff;
+  --text2: #ddd;
+  --text3: #ccc;
+  --muted: #aaa;
+  --dim: #999;
+  --faint: #777;
+  --line: #333;
+  --line2: #2a2a2a;
+  --field: #1c1c1c;
+  --card-active: #2a2a2a;
+  --thumb: #262626;
+  --panel: #222;
+  --panel2: #2c2c2c;
+  --btn: #3a3a3a;
+  --btn-active: #555;
+  --input: #333;
+  --input-line: #555;
+  --focus: #666;
+  --check-line: #bbb;
+  --file-btn: #4b5563;
+  --glass: rgba(17, 17, 17, 0.7);
+  --toast: rgba(0, 0, 0, 0.75);
+  --overlay: rgba(0, 0, 0, 0.7);
+  --overlay-light: rgba(0, 0, 0, 0.5);
+  --ring: rgba(255, 255, 255, 0.12);
+  --danger: #f87171;
+  --warn: #f0a35e;
   --accent: #888;
   --tab-height: 52px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ライトモード（管理者メニューで選択。「システムに合わせる」は app.js が端末の設定から決める） */
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f4;
+  --text: #1a1a1a;
+  --strong: #000;
+  --text2: #2a2a2a;
+  --text3: #444;
+  --muted: #555;
+  --dim: #666;
+  --faint: #777;
+  --line: #d6d6d6;
+  --line2: #e4e4e4;
+  --field: #fff;
+  --card-active: #e9e9e9;
+  --thumb: #e6e6e6;
+  --panel: #fff;
+  --panel2: #f0f0f0;
+  --btn: #e2e2e2;
+  --btn-active: #c8c8c8;
+  --input: #fff;
+  --input-line: #c4c4c4;
+  --focus: #888;
+  --check-line: #888;
+  --file-btn: #d1d5db;
+  --glass: rgba(244, 244, 244, 0.85);
+  --toast: rgba(30, 30, 30, 0.85);
+  --overlay: rgba(0, 0, 0, 0.35);
+  --overlay-light: rgba(0, 0, 0, 0.25);
+  --ring: rgba(0, 0, 0, 0.12);
+  --danger: #dc2626;
+  --warn: #c2410c;
 }
 
 * {
@@ -55,7 +118,7 @@ button {
   flex-wrap: wrap;
   justify-content: center;
   background: var(--bg);
-  border-bottom: 1px solid #333;
+  border-bottom: 1px solid var(--line);
   z-index: 10;
 }
 
@@ -69,7 +132,7 @@ button {
   border: none;
   border-bottom: 2px solid transparent;
   background: none;
-  color: #777;
+  color: var(--faint);
   font-size: 17px;
   line-height: 1.35;
   padding: 10px 16px;
@@ -86,8 +149,8 @@ button {
 }
 
 .tab.active {
-  color: #fff;
-  border-bottom-color: #fff;
+  color: var(--strong);
+  border-bottom-color: var(--strong);
 }
 
 /* ---------- タブ表示の検索 ---------- */
@@ -100,14 +163,14 @@ button {
   z-index: 11;
   border: none;
   background: none;
-  color: #999;
+  color: var(--dim);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 #search-btn.open {
-  color: #fff;
+  color: var(--strong);
 }
 
 #tab-search {
@@ -121,7 +184,7 @@ button {
   max-height: 75%;
   padding: 12px 20px 0;
   background: var(--bg);
-  border-bottom: 1px solid #333;
+  border-bottom: 1px solid var(--line);
   animation: ts-open 0.18s ease-out;
 }
 
@@ -145,10 +208,10 @@ button {
 
 #ts-input {
   padding: 10px 14px;
-  border: 1px solid #333;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #1c1c1c;
-  color: #fff;
+  background: var(--field);
+  color: var(--strong);
   font: inherit;
   font-size: 17px;
   -webkit-appearance: none;
@@ -160,14 +223,14 @@ button {
 
 #ts-input:focus {
   outline: none;
-  border-color: #666;
+  border-color: var(--focus);
 }
 
 #ts-close {
   flex: none;
   border: none;
   background: none;
-  color: #aaa;
+  color: var(--muted);
   font-size: 16px;
   padding: 0 8px;
 }
@@ -177,7 +240,7 @@ button {
   width: 100%;
   margin: 8px auto 4px;
   font-size: 13px;
-  color: #777;
+  color: var(--faint);
   text-align: center;
   min-height: 18px;
 }
@@ -195,29 +258,29 @@ button {
 
 #ts-results li {
   padding: 10px 4px;
-  border-top: 1px solid #262626;
+  border-top: 1px solid var(--line2);
 }
 
 #ts-results li:active {
-  background: #1c1c1c;
+  background: var(--field);
 }
 
 #ts-results .ts-head {
   font-size: 13px;
-  color: #888;
+  color: var(--dim);
   margin-bottom: 2px;
 }
 
 #ts-results .ts-snip {
   font-size: 15px;
   line-height: 1.5;
-  color: #ccc;
+  color: var(--text3);
   overflow-wrap: anywhere;
 }
 
 #ts-results mark {
   background: none;
-  color: #fff;
+  color: var(--strong);
   font-weight: 700;
 }
 
@@ -231,7 +294,7 @@ button {
   align-items: center;
   gap: 8px;
   background: var(--bg);
-  border-bottom: 1px solid #333;
+  border-bottom: 1px solid var(--line);
   z-index: 10;
 }
 
@@ -240,7 +303,7 @@ button {
   width: 88px;
   border: none;
   background: none;
-  color: #ddd;
+  color: var(--text2);
   font-size: 17px;
   padding: 10px 8px;
   text-align: left;
@@ -284,10 +347,10 @@ button {
   max-width: 560px;
   margin: 0 auto 8px;
   padding: 10px 14px;
-  border: 1px solid #333;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #1c1c1c;
-  color: #fff;
+  background: var(--field);
+  color: var(--strong);
   font: inherit;
   font-size: 17px; /* 16px 未満だと iOS が自動ズームする */
   -webkit-appearance: none;
@@ -299,7 +362,7 @@ button {
 
 #lib-search:focus {
   outline: none;
-  border-color: #666;
+  border-color: var(--focus);
 }
 
 #lib-count {
@@ -307,7 +370,7 @@ button {
   margin-bottom: 12px;
   text-align: center;
   font-size: 13px;
-  color: #777;
+  color: var(--faint);
 }
 
 #lib-grid {
@@ -322,20 +385,20 @@ button {
   border: none;
   border-radius: 6px;
   padding: 0;
-  background: #1c1c1c;
-  color: #ddd;
+  background: var(--field);
+  color: var(--text2);
   text-align: left;
   overflow: hidden;
 }
 
 .lib-card:active {
-  background: #2a2a2a;
+  background: var(--card-active);
 }
 
 .lib-card .thumb {
   aspect-ratio: 3 / 4;
   width: 100%;
-  background: #262626;
+  background: var(--thumb);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -363,7 +426,7 @@ button {
   padding: 0 12px 10px;
   font-size: 13px;
   line-height: 1.4;
-  color: #777;
+  color: var(--faint);
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -373,14 +436,14 @@ button {
 
 .lib-card .sub mark {
   background: none;
-  color: #fff;
+  color: var(--strong);
 }
 
 .lib-empty {
   grid-column: 1 / -1;
   padding: 40px 0;
   text-align: center;
-  color: #888;
+  color: var(--dim);
 }
 
 /* ---------- ビューア ---------- */
@@ -463,8 +526,8 @@ button {
   max-width: 60%;
   padding: 4px 10px;
   border-radius: 6px;
-  background: rgba(17, 17, 17, 0.7);
-  color: #ddd;
+  background: var(--glass);
+  color: var(--text2);
   font-size: 13px;
   pointer-events: none;
   z-index: 5;
@@ -474,7 +537,7 @@ button {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: #aaa;
+  color: var(--muted);
 }
 
 #page-chapter:empty {
@@ -493,8 +556,8 @@ button {
   padding: 6px 14px;
   border: none;
   border-radius: 6px;
-  background: rgba(17, 17, 17, 0.7);
-  color: #ddd;
+  background: var(--glass);
+  color: var(--text2);
   font-size: 14px;
   z-index: 5;
 }
@@ -509,7 +572,7 @@ button {
 #toc-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--overlay-light);
 }
 
 #toc-panel {
@@ -520,7 +583,7 @@ button {
   width: min(440px, 80vw);
   padding: calc(var(--safe-top) + 16px) 0 calc(16px + var(--safe-bottom));
   background: var(--bg);
-  border-right: 1px solid #333;
+  border-right: 1px solid var(--line);
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
@@ -529,7 +592,7 @@ button {
 #toc-title {
   padding: 0 20px 12px;
   font-size: 15px;
-  color: #888;
+  color: var(--dim);
 }
 
 #toc-list {
@@ -545,12 +608,12 @@ button {
   padding-left: calc(20px + var(--depth, 0) * 18px);
   font-size: 16px;
   line-height: 1.4;
-  color: #ddd;
+  color: var(--text2);
 }
 
 #toc-list li.current {
-  background: #222;
-  color: #fff;
+  background: var(--panel2);
+  color: var(--strong);
 }
 
 #toc-list .toc-text {
@@ -560,7 +623,7 @@ button {
 
 #toc-list .toc-page {
   flex: none;
-  color: #777;
+  color: var(--faint);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
@@ -572,7 +635,8 @@ button {
   transform: translate(-50%, -50%);
   padding: 20px 28px;
   border-radius: 12px;
-  background: rgba(0, 0, 0, 0.75);
+  background: var(--toast);
+  color: #fff; /* 背景はどちらのモードでも暗い */
   font-size: 18px;
   text-align: center;
   z-index: 20;
@@ -594,7 +658,7 @@ button {
 
 .start-box {
   font-size: 20px;
-  color: #ccc;
+  color: var(--text3);
 }
 
 /* ---------- 管理者入口 ---------- */
@@ -616,7 +680,7 @@ button {
   border-radius: 50%;
   z-index: 61;
   pointer-events: none;
-  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1turn), rgba(255, 255, 255, 0.12) 0);
+  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1turn), var(--ring) 0);
   -webkit-mask: radial-gradient(circle, transparent 18px, #000 19px);
   mask: radial-gradient(circle, transparent 18px, #000 19px);
 }
@@ -629,7 +693,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.7);
+  background: var(--overlay);
 }
 
 .modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden],
@@ -640,7 +704,7 @@ button {
 }
 
 .modal-box {
-  background: #222;
+  background: var(--panel);
   border-radius: 16px;
   padding: 24px;
   max-height: 90%;
@@ -671,7 +735,7 @@ button {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--strong);
 }
 
 #pin-dots.error span {
@@ -688,17 +752,17 @@ button {
   height: 64px;
   border: none;
   border-radius: 12px;
-  background: #3a3a3a;
+  background: var(--btn);
   font-size: 26px;
 }
 
 #pin-pad button.sub {
   font-size: 16px;
-  background: #2c2c2c;
+  background: var(--panel2);
 }
 
 #pin-pad button:active {
-  background: #555;
+  background: var(--btn-active);
 }
 
 .admin-box {
@@ -716,8 +780,8 @@ button {
   height: 60px;
   margin: -24px -24px 16px;
   padding: 0 12px;
-  background: #222;
-  border-bottom: 1px solid #333;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
 }
 
 .admin-head .modal-title {
@@ -733,12 +797,13 @@ button {
   padding: 0;
   border: none;
   border-radius: 10px;
-  background: #3a3a3a;
-  color: #fff;
+  background: var(--btn);
+  color: var(--strong);
 }
 
 .admin-head .icon-btn.primary {
   background: #3b82f6;
+  color: #fff;
 }
 
 .admin-box section {
@@ -748,7 +813,7 @@ button {
 .admin-box h3 {
   font-size: 16px;
   margin: 0 0 10px;
-  color: #aaa;
+  color: var(--muted);
 }
 
 .admin-box label {
@@ -763,22 +828,22 @@ button {
   font-size: 17px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: #333;
-  color: #fff;
-  border: 1px solid #555;
+  background: var(--input);
+  color: var(--strong);
+  border: 1px solid var(--input-line);
 }
 
-#mode-switch {
+#mode-switch, #theme-switch {
   display: flex;
   gap: 8px;
 }
 
-.admin-box #mode-switch label {
+.admin-box #mode-switch label, .admin-box #theme-switch label {
   flex: 1;
   margin: 0;
   padding: 12px;
   border-radius: 10px;
-  background: #2c2c2c;
+  background: var(--panel2);
   justify-content: center;
 }
 
@@ -807,9 +872,9 @@ button {
   font-size: 16px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #333;
-  color: #fff;
-  border: 1px solid #555;
+  background: var(--input);
+  color: var(--strong);
+  border: 1px solid var(--input-line);
   -webkit-user-select: text;
   user-select: text;
 }
@@ -823,19 +888,19 @@ button {
   padding: 8px 12px;
   border: none;
   border-radius: 8px;
-  background: #3a3a3a;
+  background: var(--btn);
   font-size: 15px;
 }
 
 .admin-box .small-btn.danger {
-  color: #f87171;
+  color: var(--danger);
 }
 
 .lib-folder {
   padding: 12px;
   margin-bottom: 10px;
   border-radius: 10px;
-  background: #2c2c2c;
+  background: var(--panel2);
 }
 
 .lib-folder-head, .lib-file {
@@ -862,12 +927,12 @@ button {
 
 .lib-progress {
   font-size: 13px;
-  color: #aaa;
+  color: var(--muted);
 }
 
 .lib-file {
   padding: 6px 0;
-  border-top: 1px solid #383838;
+  border-top: 1px solid var(--line2);
 }
 
 .lib-import {
@@ -893,7 +958,7 @@ button {
   gap: 6px;
   margin: 0 -24px 10px;
   padding: 10px 24px;
-  background: #3a3a3a;
+  background: var(--btn);
 }
 
 #lib-bulk :disabled {
@@ -911,9 +976,9 @@ button {
   font-size: 15px;
   padding: 6px 8px;
   border-radius: 8px;
-  background: #333;
-  color: #fff;
-  border: 1px solid #555;
+  background: var(--input);
+  color: var(--strong);
+  border: 1px solid var(--input-line);
   max-width: 40%;
 }
 
@@ -923,7 +988,7 @@ button {
 }
 
 .lib-folder.unsorted {
-  border: 1px dashed #555;
+  border: 1px dashed var(--input-line);
   background: none;
 }
 
@@ -938,9 +1003,9 @@ button {
   width: 26px;
   height: 26px;
   margin: 0 4px;
-  border: 2px solid #bbb;
+  border: 2px solid var(--check-line);
   border-radius: 6px;
-  background: #1a1a1a;
+  background: var(--field);
   -webkit-appearance: none;
   appearance: none;
   cursor: pointer;
@@ -968,7 +1033,7 @@ button {
   width: 36px;
   height: 48px;
   object-fit: contain;
-  background: #222;
+  background: var(--thumb);
   flex: none;
 }
 
@@ -979,7 +1044,7 @@ button {
   padding: 12px;
   margin-bottom: 10px;
   border-radius: 10px;
-  background: #2c2c2c;
+  background: var(--panel2);
 }
 
 .slot-head {
@@ -1001,7 +1066,7 @@ button {
 .slot-file {
   grid-column: 1 / -1;
   font-size: 14px;
-  color: #aaa;
+  color: var(--muted);
   word-break: break-all;
 }
 
@@ -1009,9 +1074,9 @@ button {
   font-size: 17px;
   padding: 10px;
   border-radius: 8px;
-  background: #333;
-  color: #fff;
-  border: 1px solid #555;
+  background: var(--input);
+  color: var(--strong);
+  border: 1px solid var(--input-line);
   min-width: 0;
   font-family: inherit;
   resize: none;
@@ -1023,7 +1088,7 @@ button {
   margin: 0;
   padding: 10px 16px;
   border-radius: 8px;
-  background: #4b5563;
+  background: var(--file-btn);
   font-size: 16px;
   justify-content: center;
 }
@@ -1038,20 +1103,20 @@ button {
   padding: 14px;
   border: none;
   border-radius: 10px;
-  background: #3a3a3a;
+  background: var(--btn);
   font-size: 16px;
 }
 
 .admin-box .buttons button.primary {
   grid-column: 1 / -1;
-  background: #f2f2f2;
-  color: #111;
+  background: var(--strong);
+  color: var(--bg);
   font-weight: 700;
 }
 
 .note {
   font-size: 14px;
-  color: #999;
+  color: var(--dim);
   margin: 6px 0 0;
   white-space: pre-line;
   -webkit-user-select: text;
@@ -1059,7 +1124,7 @@ button {
 }
 
 #lib-bulk .small-btn {
-  background: #555;
+  background: var(--btn-active);
 }
 
 #admin-library .note + h3 {
@@ -1121,19 +1186,20 @@ button {
   padding: 14px;
   border: none;
   border-radius: 10px;
-  background: #3a3a3a;
-  color: #fff;
+  background: var(--btn);
+  color: var(--strong);
   font-size: 16px;
 }
 
 .xfer-actions button.primary {
   background: #3b82f6;
+  color: #fff;
 }
 
 /* ---------- ファイルが見つからない PDF（QR で名前だけ受け取ったものなど） ---------- */
 .pages .missing {
   margin-top: 30vh;
-  color: #aaa;
+  color: var(--muted);
   font-size: 18px;
   line-height: 1.6;
   text-align: center;
@@ -1141,7 +1207,7 @@ button {
 }
 
 .lib-card .thumb.missing {
-  color: #888;
+  color: var(--dim);
   font-size: 13px;
   text-align: center;
   white-space: pre-line;
@@ -1158,7 +1224,7 @@ button {
   gap: 8px;
   flex-basis: 100%;
   font-size: 14px;
-  color: #f0a35e;
+  color: var(--warn);
 }
 
 /* 見つからない PDF の一括割り当て（管理者メニュー上部） */
@@ -1169,9 +1235,9 @@ button {
   gap: 8px;
   margin-bottom: 20px;
   padding: 12px;
-  border: 1px solid #f0a35e;
+  border: 1px solid var(--warn);
   border-radius: 10px;
-  color: #f0a35e;
+  color: var(--warn);
   font-size: 14px;
 }
 
