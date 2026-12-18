@@ -100,10 +100,25 @@
 
       <!-- フォルダ表示モードの設定（変更はすぐ端末に保存） -->
       <section id="admin-library">
-        <h3>フォルダと PDF</h3>
+        <h3>PDF の読み込み</h3>
+        <div class="lib-import">
+          <label class="small-btn">PDF を選択（複数可）<input id="lib-import-files" type="file" accept="application/pdf,.pdf" multiple hidden></label>
+          <label class="small-btn" id="lib-import-dir-btn" hidden>フォルダごと読み込み<input id="lib-import-dir" type="file" webkitdirectory multiple hidden></label>
+          <span id="lib-import-prog" class="lib-progress"></span>
+        </div>
+        <p class="note">読み込んだ PDF は「未分類」に入ります（フォルダごと読み込んだ場合は同じ名前のフォルダに入ります）。未分類の PDF は来場者には表示されません。</p>
+
+        <h3>フォルダと分類</h3>
         <div class="lib-add">
           <input id="new-folder" type="text" placeholder="フォルダ名（例: 2024年度）">
           <button id="btn-add-folder">フォルダを追加</button>
+        </div>
+        <div id="lib-bulk" hidden>
+          <span id="lib-sel-count"></span>
+          <select id="lib-move-target"></select>
+          <button id="btn-lib-move" class="small-btn">へ移動</button>
+          <button id="btn-lib-delete" class="small-btn danger">削除</button>
+          <button id="btn-lib-selnone" class="small-btn">選択解除</button>
         </div>
         <div id="lib-admin"></div>
         <p class="note" id="lib-usage"></p>

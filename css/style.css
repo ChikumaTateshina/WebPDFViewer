@@ -483,7 +483,8 @@ button {
 
 .modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden],
 #toc[hidden], #toc-btn[hidden], #page-info[hidden],
-#tabs[hidden], #libtabs[hidden], #libbar[hidden], #lib-search[hidden], #library[hidden], .admin-box section[hidden] {
+#tabs[hidden], #libtabs[hidden], #libbar[hidden], #lib-search[hidden],
+#lib-bulk[hidden], #lib-import-dir-btn[hidden], #library[hidden], .admin-box section[hidden] {
   display: none;
 }
 
@@ -670,6 +671,71 @@ button {
   border-top: 1px solid #383838;
 }
 
+.lib-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-box .lib-import label.small-btn {
+  margin: 0;
+  font-size: 15px;
+}
+
+/* 選択中ファイルの一括操作（パネル内で上部に固定） */
+#lib-bulk {
+  position: sticky;
+  top: -24px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 -24px 10px;
+  padding: 10px 24px;
+  background: #3a3a3a;
+}
+
+#lib-sel-count {
+  font-size: 15px;
+  margin-right: 4px;
+}
+
+#lib-bulk select, .lib-file select {
+  font: inherit;
+  font-size: 15px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #333;
+  color: #fff;
+  border: 1px solid #555;
+  max-width: 40%;
+}
+
+.lib-file select {
+  flex: none;
+  max-width: 34%;
+}
+
+.lib-folder.unsorted {
+  border: 1px dashed #555;
+  background: none;
+}
+
+.lib-folder-label {
+  flex: 1;
+  font-weight: 700;
+}
+
+.lib-check {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0 4px;
+  accent-color: #f2f2f2;
+}
+
 .lib-file img {
   width: 36px;
   height: 48px;
@@ -751,4 +817,12 @@ button {
   white-space: pre-line;
   -webkit-user-select: text;
   user-select: text;
+}
+
+#lib-bulk .small-btn {
+  background: #555;
+}
+
+#admin-library .note + h3 {
+  margin-top: 20px;
 }
