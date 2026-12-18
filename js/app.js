@@ -3,6 +3,13 @@ import * as pdfjsLib from '../vendor/pdfjs/pdf.min.mjs';
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 
 // 日本語など非埋め込みフォントの PDF 用（CMap・標準フォントを同梱）
+/* PDF の解析処理（Worker）は 1 つを使い回す（ファイルを開くたびに起動すると切替が遅くなる） */
+let pdfWorker = null;
+function sharedWorker() {
+  if (!pdfWorker || pdfWorker.destroyed) pdfWorker = new pdfjsLib.PDFWorker();
+  return pdfWorker;
+}
+
 const PDF_OPTIONS = {
   cMapUrl: new URL('../vendor/pdfjs/cmaps/', import.meta.url).href,
   cMapPacked: true,
@@ -169,6 +176,7 @@ class DocView {
     this.token = 0;
     this.width = 0;
     this.zoom = 1; // ピンチによる拡大率
+    this.loading = Promise.resolve(); // 2 ページ目以降と目次の読み込み
     this.detailToken = 0;
     this.detailTimer = 0;
 
@@ -198,26 +206,51 @@ class DocView {
     if (!blob) return;
 
     const data = new Uint8Array(await blob.arrayBuffer());
-    const pdf = await pdfjsLib.getDocument({ ...PDF_OPTIONS, data }).promise;
+    const pdf = await pdfjsLib.getDocument({ ...PDF_OPTIONS, data, worker: sharedWorker() }).promise;
     if (token !== this.token) { pdf.destroy(); return; }
     this.pdf = pdf;
 
+    // 1 ページ目が読めた時点で表示する（全ページの寸法は 1 ページ目と同じと仮定し、後から補正）
+    const first = await pdf.getPage(1);
+    if (token !== this.token) return;
+    const vp = first.getViewport({ scale: 1 });
     for (let n = 1; n <= pdf.numPages; n++) {
-      const page = await pdf.getPage(n);
-      if (token !== this.token) return;
-      const vp = page.getViewport({ scale: 1 });
       const el = document.createElement('div');
       el.className = 'page';
       el.dataset.n = String(n - 1);
       this.pagesEl.appendChild(el);
-      this.pages.push({ el, canvas: null, page, width: vp.width, height: vp.height, rendered: 0, task: null, detail: null, detailTask: null });
+      this.pages.push({ el, canvas: null, page: n === 1 ? first : null, width: vp.width, height: vp.height, rendered: 0, task: null, detail: null, detailTask: null });
     }
     this.layout();
     for (const p of this.pages) {
       this.renderObserver.observe(p.el);
       this.releaseObserver.observe(p.el);
     }
-    await this.loadOutline(token);
+    // 残りのページと目次は裏で読み込む（大きな PDF でもすぐ表示・スワイプできるように）
+    this.loading = this.loadRest(token);
+  }
+
+  async loadRest(token) {
+    try {
+      for (let i = 1; i < this.pages.length; i++) {
+        const page = await this.pdf.getPage(i + 1);
+        if (token !== this.token) return;
+        const p = this.pages[i];
+        p.page = page;
+        const vp = page.getViewport({ scale: 1 });
+        if (Math.abs(vp.width - p.width) > 0.5 || Math.abs(vp.height - p.height) > 0.5) {
+          p.width = vp.width;
+          p.height = vp.height;
+          p.el.style.height = `${Math.round(this.width * p.height / p.width)}px`;
+          p.rendered = 0;
+        }
+        this.renderIfVisible(i);
+      }
+      await this.loadOutline(token);
+      if (token === this.token && state.docs[state.active] === this) updatePageInfo();
+    } catch (err) {
+      if (token === this.token) console.error(err);
+    }
   }
 
   /* PDF のしおり（章構造）を読み込み、各項目のページを解決 */
@@ -297,6 +330,7 @@ class DocView {
   /* 検索用に各ページの本文を読み取る（結果はキャッシュ） */
   async getTexts() {
     if (this.texts) return this.texts;
+    await this.loading;
     const token = this.token;
     const pages = [];
     for (const p of this.pages.slice(0, MAX_INDEX_PAGES)) {
@@ -409,6 +443,17 @@ class DocView {
     this.scheduleDetail();
   }
 
+  renderIfVisible(i) {
+    const p = this.pages[i];
+    const top = this.viewer.scrollTop;
+    const h = this.viewer.clientHeight;
+    const y = p.el.offsetTop;
+    if (y + p.el.offsetHeight > top - h * 1.5 && y < top + h * 2.5) {
+      this.renderPage(i);
+      if (this.zoom > 1) this.scheduleDetail();
+    }
+  }
+
   /* ---- 拡大中の高精細描画 ----
      PDF はベクターなので、拡大中は画面に見えている範囲だけを画面の解像度で描き直す
      （ページ全体を高解像度で描くと iPad のメモリ上限を超えるため） */
@@ -449,7 +494,7 @@ class DocView {
       const y0 = Math.max(0, ry0 - el.offsetTop);
       const x1 = Math.min(el.offsetWidth, rx1 - el.offsetLeft);
       const y1 = Math.min(el.offsetHeight, ry1 - el.offsetTop);
-      if (x1 <= x0 || y1 <= y0) { this.dropDetail(p); continue; }
+      if (x1 <= x0 || y1 <= y0 || !p.page) { this.dropDetail(p); continue; }
       jobs.push({ p, x0: Math.floor(x0), y0: Math.floor(y0), x1: Math.ceil(x1), y1: Math.ceil(y1) });
     }
     for (const j of jobs) {
@@ -499,7 +544,7 @@ class DocView {
 
   async renderPage(i) {
     const p = this.pages[i];
-    if (!p || p.rendered === this.width || p.task || !this.isNear()) return;
+    if (!p || !p.page || p.rendered === this.width || p.task || !this.isNear()) return;
     const cssW = this.width;
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     let scale = (cssW / p.width) * dpr;
@@ -613,7 +658,7 @@ async function restoreSlots() {
   for (let i = 0; i < state.count; i++) {
     let s = null;
     try { s = (await idb.get(ST_SLOTS, i)) || null; } catch (e) { console.error(e); }
-    if (s) s = { name: s.name, title: s.title, blob: pdfBlob(s.data ?? s.blob) };
+    if (s) s = { name: s.name, title: s.title, url: s.url, blob: pdfBlob(s.data ?? s.blob) };
     state.slots.push(s);
   }
 }
@@ -671,16 +716,18 @@ function buildViews(views) {
 async function loadViews(views) {
   closeToc();
   buildViews(views);
+  const docs = state.docs;
   showMessage('読み込み中…');
   const errors = [];
   await Promise.all(views.map(async (v, i) => {
     try {
-      await state.docs[i].load(v?.blob);
+      await docs[i].load(v?.blob);
     } catch (err) {
       console.error(err);
       errors.push(`${v?.name ?? ''} を表示できません`);
     }
   }));
+  if (docs !== state.docs) return; // 読み込み中に別のファイルへ切り替わった
   showMessage(errors.join('\n'));
   setActive(state.active);
 }
@@ -751,7 +798,8 @@ async function restoreLibraryPosition() {
   if (file) {
     await openLibFile(file.id);
     const d = state.docs[0];
-    if (d && pos.scroll > 0) d.viewer.scrollTop = pos.scroll * d.viewer.scrollHeight;
+    await d?.loading;
+    if (d && d === state.docs[0] && pos.scroll > 0) d.viewer.scrollTop = pos.scroll * d.viewer.scrollHeight;
     return;
   }
   await showLibrary(pos?.folderId ?? null);
@@ -782,7 +830,7 @@ function updatePageInfo() {
 /* フォルダ表示で開いている PDF と同じフォルダの PDF 一覧 */
 function libSiblings() {
   const cur = state.lib.files.find((f) => f.id === state.lib.fileId);
-  return cur ? filesIn(cur.folderId) : [];
+  return cur ? filesIn(folderKey(cur)) : [];
 }
 const SWIPE_DIST = 60; // ゆっくり動かしてもこの距離（px）で切替
 const MIN_FLICK = 25; // 素早く払った場合はこの距離（px）で切替
@@ -1217,9 +1265,18 @@ async function refreshLibrary() {
   state.lib.texts = null; // 検索用本文は必要になったら読み込む
 }
 
-const filesIn = (folderId) => state.lib.files.filter((f) => f.folderId === folderId);
-const firstFolderId = () => state.lib.folders[0]?.id ?? null;
-const folderName = (id) => state.lib.folders.find((f) => f.id === id)?.name ?? '';
+/* フォルダに入っていない PDF は、来場者には最後の「未分類」フォルダとして見せる */
+const UNSORTED_ID = '__unsorted__';
+const UNSORTED_NAME = '未分類';
+const inFolder = (file) => state.lib.folders.some((d) => d.id === file.folderId);
+const folderKey = (file) => (inFolder(file) ? file.folderId : UNSORTED_ID);
+function visibleFolders() {
+  const list = state.lib.folders;
+  return state.lib.files.some((f) => !inFolder(f)) ? [...list, { id: UNSORTED_ID, name: UNSORTED_NAME }] : list;
+}
+const filesIn = (folderId) => state.lib.files.filter((f) => (folderId === UNSORTED_ID ? !inFolder(f) : f.folderId === folderId));
+const firstFolderId = () => visibleFolders()[0]?.id ?? null;
+const folderName = (id) => visibleFolders().find((f) => f.id === id)?.name ?? '';
 
 /* ---- 検索用の文字列処理 ---- */
 // 全角半角を統一し、空白を整理（日本語の文字間に入る余分な空白は除去）
@@ -1256,9 +1313,7 @@ async function searchLibrary(query) {
   const texts = await loadTexts();
   const titleHits = [];
   const bodyHits = [];
-  const visible = new Set(state.lib.folders.map((f) => f.id)); // 未分類は来場者に出さない
   for (const file of state.lib.files) {
-    if (!visible.has(file.folderId)) continue;
     if (fold(cleanText(`${file.title} ${file.name}`)).includes(fq)) {
       titleHits.push({ file });
       continue;
@@ -1305,12 +1360,13 @@ function thumbUrl(blob) {
 function buildLibTabs() {
   const el = $('#libtabs');
   el.innerHTML = '';
-  const n = state.lib.folders.length;
+  const folders = visibleFolders();
+  const n = folders.length;
   el.hidden = n === 0;
   if (!n) return;
   const rows = Math.ceil(n / TABS_PER_ROW);
   el.style.setProperty('--cols', Math.ceil(n / rows));
-  for (const folder of state.lib.folders) {
+  for (const folder of folders) {
     const tab = document.createElement('button');
     tab.className = 'tab';
     tab.setAttribute('role', 'tab');
@@ -1356,7 +1412,7 @@ function fileCard({ file, page, hits, snippet }, searching) {
   const sub = document.createElement('div');
   sub.className = 'sub';
   if (searching) {
-    let head = folderName(file.folderId);
+    let head = folderName(folderKey(file));
     if (page != null) head += ` · p.${page + 1}${hits > 1 ? ` ほか ${hits - 1} ページ` : ''}`;
     sub.append(head);
     if (snippet) {
@@ -1380,7 +1436,7 @@ async function renderLibGrid() {
   const search = $('#lib-search');
   markLibTabs();
 
-  if (!state.lib.folders.length) {
+  if (!visibleFolders().length) {
     revokeThumbs();
     search.hidden = true;
     count.textContent = '';
@@ -1408,7 +1464,7 @@ async function renderLibGrid() {
 async function showLibrary(folderId, keepScroll = false) {
   closeToc();
   clearViews(); // 開いていた PDF のメモリを解放
-  const valid = state.lib.folders.some((f) => f.id === folderId);
+  const valid = visibleFolders().some((f) => f.id === folderId);
   state.lib.folderId = valid ? folderId : firstFolderId();
   state.lib.fileId = null;
   $('#libbar').hidden = true;
@@ -1421,15 +1477,18 @@ async function showLibrary(folderId, keepScroll = false) {
   savePosition();
 }
 
+let openSeq = 0;
 async function openLibFile(fileId, page = null) {
   const file = state.lib.files.find((f) => f.id === fileId);
   if (!file) return;
+  const seq = ++openSeq;
   let blob = null;
   try { blob = pdfBlob(await idb.get(ST_BLOBS, fileId)); } catch (e) { console.error(e); }
+  if (seq !== openSeq) return; // 続けて別のファイルが開かれた
   if (!blob) { showMessage(`${file.name} を読み込めません`); return; }
   $('#lib-search').blur();
   if (libraryVisible()) state.lib.gridScroll = $('#library').scrollTop; // 一覧から開いたときだけ記録
-  if (!state.lib.query) state.lib.folderId = file.folderId;
+  if (!state.lib.query) state.lib.folderId = folderKey(file);
   state.lib.fileId = fileId;
   revokeThumbs();
   $('#library').hidden = true;
@@ -1440,7 +1499,8 @@ async function openLibFile(fileId, page = null) {
   await loadViews([{ name: file.name, title: file.title, blob }]);
   // 検索でヒットしたページから表示
   const d = state.docs[0];
-  if (page != null && d?.pages[page]) d.viewer.scrollTop = Math.max(0, d.pages[page].el.offsetTop - 8);
+  if (page != null) await d?.loading;
+  if (page != null && d === state.docs[0] && d?.pages[page]) d.viewer.scrollTop = Math.max(0, d.pages[page].el.offsetTop - 8);
 }
 
 function libraryBack() {
@@ -1449,7 +1509,7 @@ function libraryBack() {
 
 /* ---- 一覧画面の横スワイプでフォルダを巡回（最後の次は最初へ） ---- */
 function slideToFolder(dir) {
-  const folders = state.lib.folders;
+  const folders = visibleFolders();
   const n = folders.length;
   if (n < 2) return;
   const idx = Math.max(0, folders.findIndex((f) => f.id === state.lib.folderId));
@@ -1471,7 +1531,7 @@ function setupLibrarySwipe() {
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
     // 検索中は結果が全フォルダにまたがるのでスワイプ切替しない
-    if (navBusy || e.target.closest('#lib-search') || cleanText(state.lib.query) || state.lib.folders.length < 2) return;
+    if (navBusy || e.target.closest('#lib-search') || cleanText(state.lib.query) || visibleFolders().length < 2) return;
     id = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
@@ -1567,6 +1627,7 @@ async function startMode() {
     state.active = 0;
     await loadViews(state.slots);
     if (!state.slots.some(Boolean)) showMessage('PDF が未設定です。\n管理者メニューから PDF を選択してください。');
+    await Promise.all(state.docs.map((d) => d.loading)); // 全ページの寸法がそろってから位置を戻す
     restoreTabsPosition();
   } else {
     clearViews();
@@ -1616,6 +1677,37 @@ async function sha256Hex(text) {
 const sizeText = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 /* 1 ページ目のサムネイル・ページ数・検索用本文 */
+/* インターネット上の PDF を取得（取得した PDF は端末に保存するのでオフラインでも表示できる） */
+async function fetchPdf(input) {
+  let url;
+  try { url = new URL(input.trim(), location.href); } catch (_) { throw new Error('URL の形式が正しくありません'); }
+  if (!/^https?:$/.test(url.protocol)) throw new Error('http:// または https:// の URL を指定してください');
+  let res;
+  try {
+    res = await fetch(url.href, { cache: 'no-store' });
+  } catch (_) {
+    throw new Error(navigator.onLine === false
+      ? 'オフラインのため取得できません'
+      : '取得できません（相手のサーバーが他サイトからの読み込みを許可していない可能性があります）');
+  }
+  if (!res.ok) throw new Error(`取得できません（HTTP ${res.status}）`);
+  const buf = await res.arrayBuffer();
+  const head = new TextDecoder('latin1').decode(new Uint8Array(buf, 0, Math.min(1024, buf.byteLength)));
+  if (!head.includes('%PDF')) throw new Error('PDF ではありません');
+  // ファイル名: Content-Disposition（読める場合）→ URL の末尾
+  let name = '';
+  const cd = res.headers.get('content-disposition') || '';
+  const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
+  if (m) { try { name = decodeURIComponent(m[1]); } catch (_) { name = m[1]; } }
+  if (!name) {
+    const last = url.pathname.split('/').filter(Boolean).pop() || '';
+    try { name = decodeURIComponent(last); } catch (_) { name = last; }
+  }
+  name = name.trim() || url.hostname;
+  if (!/\.pdf$/i.test(name)) name += '.pdf';
+  return { file: new File([buf], name, { type: 'application/pdf' }), url: url.href };
+}
+
 async function analyzePdf(buf, onPage) {
   const pdf = await pdfjsLib.getDocument({ ...PDF_OPTIONS, data: new Uint8Array(buf.slice(0)) }).promise;
   try {
@@ -1764,15 +1856,39 @@ function setupAdmin() {
         <div class="slot-head">タブ ${i + 1}</div>
         <div class="slot-file"></div>
         <textarea class="slot-title" rows="2" placeholder="タブに表示する名前（改行可）"></textarea>
-        <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>`;
+        <label class="file-btn">PDF を選択<input type="file" accept="application/pdf,.pdf" hidden></label>
+        <div class="url-row"><input class="slot-url" type="url" inputmode="url" placeholder="または PDF の URL"><button class="small-btn slot-url-btn">URL から取得</button></div>`;
       el.querySelector('.slot-file').textContent = s ? `${s.name}（${sizeText(s.blob.size)}）` : '未選択';
       el.querySelector('.slot-title').value = s ? s.title : '';
+      el.querySelector('.slot-url').value = s?.url ?? '';
+      el.querySelector('.slot-url-btn').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const input = el.querySelector('.slot-url');
+        if (!input.value.trim()) { input.focus(); return; }
+        const fileEl = el.querySelector('.slot-file');
+        btn.disabled = true;
+        fileEl.textContent = '取得中…';
+        try {
+          const { file: f, url } = await fetchPdf(input.value);
+          const title = f.name.replace(/\.pdf$/i, '');
+          pending[i] = { name: f.name, title, url, blob: new Blob([f], { type: 'application/pdf' }) };
+          fileEl.textContent = `${f.name}（${sizeText(f.size)}）`;
+          el.querySelector('.slot-title').value = title;
+        } catch (err) {
+          const cur = pending[i];
+          fileEl.textContent = cur ? `${cur.name}（${sizeText(cur.blob.size)}）` : '未選択';
+          alert(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
       el.querySelector('input[type=file]').addEventListener('change', (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
         const title = f.name.replace(/\.pdf$/i, '');
         // File は一時参照のため Blob にコピーして保持
         pending[i] = { name: f.name, title, blob: new Blob([f], { type: 'application/pdf' }) };
+        el.querySelector('.slot-url').value = '';
         el.querySelector('.slot-file').textContent = `${f.name}（${sizeText(f.size)}）`;
         el.querySelector('.slot-title').value = title;
       });
@@ -1795,7 +1911,7 @@ function setupAdmin() {
     }
     for (let i = 0; i < maxFiles(); i++) {
       if (next[i]) {
-        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, data: await next[i].blob.arrayBuffer() });
+        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, url: next[i].url ?? null, data: await next[i].blob.arrayBuffer() });
       } else {
         await idb.del(ST_SLOTS, i); // 使わない枠は削除して容量を空ける
       }
@@ -1844,13 +1960,16 @@ function setupAdmin() {
   function updateBulk() {
     // 削除済みの id を選択から外す
     for (const id of [...selected]) if (!state.lib.files.some((f) => f.id === id)) selected.delete(id);
-    $('#lib-bulk').hidden = selected.size === 0;
-    $('#lib-sel-count').textContent = `${selected.size} 件選択中`;
+    // バーは常に表示し、選択の有無で下の一覧が動かないようにする
+    const none = selected.size === 0;
+    $('#lib-sel-count').textContent = none ? '選択: なし' : `${selected.size} 件選択中`;
+    for (const b of ['#btn-lib-move', '#btn-lib-delete', '#btn-lib-selnone']) $(b).disabled = none;
     const target = $('#lib-move-target');
     const prev = target.value;
     target.replaceWith(Object.assign(folderSelect(null, true), { id: 'lib-move-target' }));
     if (prev) $('#lib-move-target').value = prev;
     if (!$('#lib-move-target').value) $('#lib-move-target').value = '__none__';
+    $('#lib-move-target').disabled = none;
     libAdmin.querySelectorAll('.lib-check[data-id]').forEach((c) => { c.checked = selected.has(c.dataset.id); });
     libAdmin.querySelectorAll('.lib-check[data-group]').forEach((c) => {
       const ids = [...libAdmin.querySelectorAll(`.lib-check[data-id][data-folder="${c.dataset.group}"]`)].map((x) => x.dataset.id);
@@ -1932,7 +2051,7 @@ function setupAdmin() {
     } else {
       const label = document.createElement('span');
       label.className = 'lib-folder-label';
-      label.textContent = `未分類（${files.length} 件・来場者には非表示）`;
+      label.textContent = `未分類（${files.length} 件）`;
       head.appendChild(label);
     }
     box.appendChild(head);
@@ -2023,7 +2142,7 @@ function setupAdmin() {
     if (!pdfs.length) { alert('PDF が選択されていません。'); return; }
     const failed = [];
     for (let i = 0; i < pdfs.length; i++) {
-      const { file: f, folderId } = pdfs[i];
+      const { file: f, folderId, url } = pdfs[i];
       prog.textContent = `読み込み中… ${i + 1} / ${pdfs.length}`;
       try {
         const buf = await f.arrayBuffer();
@@ -2042,6 +2161,7 @@ function setupAdmin() {
           name: f.name,
           title: f.name.replace(/\.pdf$/i, ''),
           size: f.size,
+          url: url ?? null, // URL から取得した場合の取得元
           pages: info.pages,
           thumbData: info.thumbData,
           added: Date.now(),
@@ -2063,6 +2183,32 @@ function setupAdmin() {
     const files = [...e.target.files];
     e.target.value = '';
     await importFiles(files.map((file) => ({ file, folderId: null })));
+  });
+
+  // URL から読み込み（1 行に 1 つ）→ 未分類へ
+  $('#btn-lib-url').addEventListener('click', async (e) => {
+    const box = $('#lib-url');
+    const urls = box.value.split(/\n+/).map((u) => u.trim()).filter(Boolean);
+    if (!urls.length) { box.focus(); return; }
+    const btn = e.currentTarget;
+    const prog = $('#lib-import-prog');
+    btn.disabled = true;
+    const items = [];
+    const failed = [];
+    for (let i = 0; i < urls.length; i++) {
+      prog.textContent = `取得中… ${i + 1} / ${urls.length}`;
+      try {
+        const { file, url } = await fetchPdf(urls[i]);
+        items.push({ file, url, folderId: null });
+      } catch (err) {
+        failed.push(`${urls[i]}\n  → ${err.message}`);
+      }
+    }
+    btn.disabled = false;
+    prog.textContent = '';
+    box.value = failed.length ? urls.filter((u) => failed.some((f) => f.startsWith(u))).join('\n') : '';
+    if (failed.length) alert(`取得できなかった URL:\n${failed.join('\n')}`);
+    if (items.length) await importFiles(items);
   });
 
   // フォルダごと読み込み → PDF が入っていたフォルダ名で分類（同名フォルダがあればそこへ）

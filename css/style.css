@@ -699,6 +699,42 @@ button {
   width: min(560px, 92vw);
 }
 
+/* 管理者メニュー上部の固定バー（再読み込み・保存） */
+.admin-head {
+  position: sticky;
+  top: -24px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 60px;
+  margin: -24px -24px 16px;
+  padding: 0 12px;
+  background: #222;
+  border-bottom: 1px solid #333;
+}
+
+.admin-head .modal-title {
+  margin: 0;
+}
+
+.admin-head .icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: #3a3a3a;
+  color: #fff;
+}
+
+.admin-head .icon-btn.primary {
+  background: #3b82f6;
+}
+
 .admin-box section {
   margin-bottom: 20px;
 }
@@ -746,7 +782,19 @@ button {
   margin-bottom: 12px;
 }
 
-.lib-add input, .lib-folder-name, .lib-file-title {
+/* URL から取得 */
+.url-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+#lib-url {
+  resize: vertical;
+}
+
+.lib-add input, .url-row input, .url-row textarea, .lib-folder-name, .lib-file-title {
   flex: 1;
   min-width: 0;
   font: inherit;
@@ -831,7 +879,7 @@ button {
 /* 選択中ファイルの一括操作（パネル内で上部に固定） */
 #lib-bulk {
   position: sticky;
-  top: -24px;
+  top: 36px; /* 上部の固定バー（60px）の下 */
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
@@ -842,7 +890,12 @@ button {
   background: #3a3a3a;
 }
 
+#lib-bulk :disabled {
+  opacity: 0.4;
+}
+
 #lib-sel-count {
+  min-width: 6.5em; /* 件数が変わってもボタンの位置が動かないように */
   font-size: 15px;
   margin-right: 4px;
 }
@@ -994,4 +1047,9 @@ button {
 
 #admin-library .note + h3 {
   margin-top: 20px;
+}
+
+.slot .url-row {
+  grid-column: 1 / -1;
+  margin: 0;
 }
