@@ -18,6 +18,9 @@
 <body>
   <!-- 来場者用: ファイル切替タブ（タブ表示モード） -->
   <nav id="tabs" role="tablist"></nav>
+  <button id="search-btn" aria-label="検索" hidden>
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="21" y2="21"/></svg>
+  </button>
 
   <!-- 来場者用: フォルダ切替タブ（フォルダ表示モードの一覧画面） -->
   <nav id="libtabs" role="tablist" hidden></nav>
@@ -31,6 +34,15 @@
   <!-- 来場者用: PDF 表示領域（縦スクロール／横スワイプで切替）。タブとビューアは app.js で生成 -->
   <main id="viewers">
     <div id="track"></div>
+    <!-- タブ表示の検索（虫めがねで展開） -->
+    <div id="tab-search" hidden>
+      <div class="ts-row">
+        <input id="ts-input" type="search" placeholder="資料の本文を検索" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false">
+        <button id="ts-close">閉じる</button>
+      </div>
+      <div id="ts-count"></div>
+      <ol id="ts-results"></ol>
+    </div>
     <!-- フォルダ表示モードの一覧画面 -->
     <section id="library" hidden>
       <input id="lib-search" type="search" placeholder="検索" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false">

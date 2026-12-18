@@ -9,5 +9,6 @@
   "restoreLastPosition": true,
   "defaultFileCount": 2,
   "maxFiles": 8,
-  "defaultMode": "tabs"
+  "defaultMode": "tabs",
+  "showSearch": true
 }

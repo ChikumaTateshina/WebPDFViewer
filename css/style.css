@@ -84,6 +84,137 @@ button {
   border-bottom-color: #fff;
 }
 
+/* ---------- タブ表示の検索 ---------- */
+#search-btn {
+  position: absolute;
+  top: var(--safe-top);
+  left: 0;
+  width: 64px;
+  height: var(--tab-height);
+  z-index: 11;
+  border: none;
+  background: none;
+  color: #999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#search-btn.open {
+  color: #fff;
+}
+
+#tab-search {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  max-height: 75%;
+  padding: 12px 20px 0;
+  background: var(--bg);
+  border-bottom: 1px solid #333;
+  animation: ts-open 0.18s ease-out;
+}
+
+@keyframes ts-open {
+  from { transform: translateY(-12px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.ts-row {
+  display: flex;
+  gap: 8px;
+  max-width: 640px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+#ts-input, #lib-search {
+  flex: 1;
+  min-width: 0;
+}
+
+#ts-input {
+  padding: 10px 14px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #1c1c1c;
+  color: #fff;
+  font: inherit;
+  font-size: 17px;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+}
+
+#ts-input:focus {
+  outline: none;
+  border-color: #666;
+}
+
+#ts-close {
+  flex: none;
+  border: none;
+  background: none;
+  color: #aaa;
+  font-size: 16px;
+  padding: 0 8px;
+}
+
+#ts-count {
+  max-width: 640px;
+  width: 100%;
+  margin: 8px auto 4px;
+  font-size: 13px;
+  color: #777;
+  text-align: center;
+  min-height: 18px;
+}
+
+#ts-results {
+  list-style: none;
+  margin: 0 auto;
+  padding: 0 0 8px;
+  max-width: 640px;
+  width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+#ts-results li {
+  padding: 10px 4px;
+  border-top: 1px solid #262626;
+}
+
+#ts-results li:active {
+  background: #1c1c1c;
+}
+
+#ts-results .ts-head {
+  font-size: 13px;
+  color: #888;
+  margin-bottom: 2px;
+}
+
+#ts-results .ts-snip {
+  font-size: 15px;
+  line-height: 1.5;
+  color: #ccc;
+  overflow-wrap: anywhere;
+}
+
+#ts-results mark {
+  background: none;
+  color: #fff;
+  font-weight: 700;
+}
+
 /* ---------- フォルダ表示モード ---------- */
 #libbar {
   position: relative;
@@ -484,7 +615,7 @@ button {
 .modal[hidden], #start-overlay[hidden], #hold-progress[hidden], #message[hidden],
 #toc[hidden], #toc-btn[hidden], #page-info[hidden],
 #tabs[hidden], #libtabs[hidden], #libbar[hidden], #lib-search[hidden],
-#lib-bulk[hidden], #lib-import-dir-btn[hidden], #library[hidden], .admin-box section[hidden] {
+#lib-bulk[hidden], #lib-import-dir-btn[hidden], #search-btn[hidden], #tab-search[hidden], #library[hidden], .admin-box section[hidden] {
   display: none;
 }
 
@@ -730,10 +861,34 @@ button {
 
 .lib-check {
   flex: none;
-  width: 22px;
-  height: 22px;
+  position: relative;
+  width: 26px;
+  height: 26px;
   margin: 0 4px;
-  accent-color: #f2f2f2;
+  border: 2px solid #bbb;
+  border-radius: 6px;
+  background: #1a1a1a;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.lib-check:checked {
+  border-color: #3b82f6;
+  background: #3b82f6;
+}
+
+/* チェックマーク */
+.lib-check:checked::after {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 2px;
+  width: 7px;
+  height: 13px;
+  border: solid #fff;
+  border-width: 0 3px 3px 0;
+  transform: rotate(45deg);
 }
 
 .lib-file img {

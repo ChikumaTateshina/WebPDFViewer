@@ -162,6 +162,7 @@ class DocView {
     this.pdf = null;
     this.pages = []; // { el, canvas, page, width, height, rendered, task }
     this.outline = []; // { title, depth, pageIndex, top }
+    this.texts = null; // 検索用本文（初回検索時に読み取り）
     this.token = 0;
     this.width = 0;
 
@@ -286,6 +287,29 @@ class DocView {
     return found;
   }
 
+  /* 検索用に各ページの本文を読み取る（結果はキャッシュ） */
+  async getTexts() {
+    if (this.texts) return this.texts;
+    const token = this.token;
+    const pages = [];
+    for (const p of this.pages.slice(0, MAX_INDEX_PAGES)) {
+      try {
+        const tc = await p.page.getTextContent();
+        pages.push(cleanText(tc.items.map((it) => (it.str ?? '') + (it.hasEOL ? ' ' : '')).join('')));
+      } catch (_) {
+        pages.push('');
+      }
+      if (token !== this.token) return { pages: [], folded: [] };
+    }
+    this.texts = { pages, folded: pages.map(fold) };
+    return this.texts;
+  }
+
+  scrollToPage(i) {
+    const p = this.pages[i];
+    if (p) this.viewer.scrollTop = Math.max(0, p.el.offsetTop - 8);
+  }
+
   scrollRatio() {
     const h = this.viewer.scrollHeight;
     return h > 0 ? this.viewer.scrollTop / h : 0;
@@ -297,6 +321,7 @@ class DocView {
     this.releaseAll();
     this.pages = [];
     this.outline = [];
+    this.texts = null;
     this.pagesEl.innerHTML = '';
     if (this.pdf) { this.pdf.destroy(); this.pdf = null; }
     this.viewer.scrollTop = 0;
@@ -430,8 +455,11 @@ const idb = {
   all: (store) => dbRun(store, 'readonly', (s) => s.getAll()),
 };
 
-/* iOS の IndexedDB で File を直接保存すると失敗することがあるため ArrayBuffer 経由で Blob 化 */
-const toStorableBlob = async (blob) => new Blob([await blob.arrayBuffer()], { type: 'application/pdf' });
+/* Safari（特に iPad・プライベートブラウズ）は IndexedDB への Blob 保存に失敗することがあるため、
+   PDF もサムネイルも ArrayBuffer で保存し、使うときに Blob に戻す（旧形式の Blob もそのまま読める） */
+const asBlob = (v, type) => (v == null ? null : v instanceof Blob ? v : new Blob([v], { type }));
+const pdfBlob = (v) => asBlob(v, 'application/pdf');
+const thumbBlob = (file) => asBlob(file.thumbData ?? file.thumb, 'image/jpeg');
 
 const maxFiles = () => Math.max(1, Number(state.config.maxFiles) || 8);
 const clampCount = (n) => Math.min(maxFiles(), Math.max(1, Math.floor(Number(n)) || 1));
@@ -450,6 +478,7 @@ async function restoreSlots() {
   for (let i = 0; i < state.count; i++) {
     let s = null;
     try { s = (await idb.get(ST_SLOTS, i)) || null; } catch (e) { console.error(e); }
+    if (s) s = { name: s.name, title: s.title, blob: pdfBlob(s.data ?? s.blob) };
     state.slots.push(s);
   }
 }
@@ -598,7 +627,7 @@ function updatePageInfo() {
   pageInfoRaf = requestAnimationFrame(() => {
     const doc = state.docs[state.active];
     const info = $('#page-info');
-    const hasPages = !!doc && doc.pages.length > 0 && !libraryVisible();
+    const hasPages = !!doc && doc.pages.length > 0 && !libraryVisible() && $('#tab-search').hidden;
     info.hidden = !hasPages;
     $('#toc-btn').hidden = !(hasPages && doc.outline.length && state.config.showOutline !== false);
     if (!hasPages) return;
@@ -623,7 +652,7 @@ function setupSwipe() {
 
   area.addEventListener('pointerdown', (e) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (e.target.closest('#toc-btn') || libraryVisible() || state.docs.length < 2) return;
+    if (e.target.closest('#toc-btn, #tab-search') || libraryVisible() || state.docs.length < 2) return;
     id = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
@@ -710,6 +739,101 @@ function openToc() {
 
 function closeToc() {
   $('#toc').hidden = true;
+}
+
+/* ===================================================================
+ * タブ表示の検索（虫めがねで展開）
+ * =================================================================== */
+function makeSnippet(src, idx, len) {
+  const from = Math.max(0, idx - 24);
+  const to = Math.min(src.length, idx + len + 40);
+  return {
+    before: (from > 0 ? '…' : '') + src.slice(from, idx),
+    match: src.slice(idx, idx + len),
+    after: src.slice(idx + len, to) + (to < src.length ? '…' : ''),
+  };
+}
+
+const TS_MAX_RESULTS = 200;
+
+function openTabSearch() {
+  closeToc();
+  $('#tab-search').hidden = false;
+  $('#search-btn').classList.add('open');
+  updatePageInfo();
+  $('#ts-input').focus();
+}
+
+function closeTabSearch(clear = false) {
+  $('#tab-search').hidden = true;
+  $('#search-btn').classList.remove('open');
+  $('#ts-input').blur();
+  if (clear) {
+    $('#ts-input').value = '';
+    $('#ts-results').innerHTML = '';
+    $('#ts-count').textContent = '';
+  }
+  updatePageInfo();
+}
+
+let tsToken = 0;
+async function runTabSearch() {
+  const token = ++tsToken;
+  const list = $('#ts-results');
+  const count = $('#ts-count');
+  const q = cleanText($('#ts-input').value);
+  if (!q) { list.innerHTML = ''; count.textContent = ''; return; }
+  const fq = fold(q);
+  count.textContent = '検索中…';
+  const results = [];
+  for (const [i, doc] of state.docs.entries()) {
+    const t = await doc.getTexts();
+    if (token !== tsToken) return;
+    t.folded.forEach((pg, n) => {
+      const idx = pg.indexOf(fq);
+      if (idx >= 0) results.push({ tab: i, page: n, snippet: makeSnippet(t.pages[n], idx, fq.length) });
+    });
+  }
+  list.innerHTML = '';
+  count.textContent = results.length
+    ? `${results.length} 件${results.length > TS_MAX_RESULTS ? `（先頭 ${TS_MAX_RESULTS} 件を表示）` : ''}`
+    : '見つかりませんでした';
+  for (const res of results.slice(0, TS_MAX_RESULTS)) {
+    const li = document.createElement('li');
+    const head = document.createElement('div');
+    head.className = 'ts-head';
+    const title = (state.views[res.tab]?.title ?? '').replace(/\n/g, ' ');
+    head.textContent = state.docs.length > 1 ? `${title} · p.${res.page + 1}` : `p.${res.page + 1}`;
+    const snip = document.createElement('div');
+    snip.className = 'ts-snip';
+    const mark = document.createElement('mark');
+    mark.textContent = res.snippet.match;
+    snip.append(res.snippet.before, mark, res.snippet.after);
+    li.append(head, snip);
+    li.addEventListener('click', () => {
+      setActive(res.tab);
+      state.docs[res.tab].scrollToPage(res.page);
+      closeTabSearch();
+    });
+    list.appendChild(li);
+  }
+  list.scrollTop = 0;
+}
+
+function setupTabSearch() {
+  const input = $('#ts-input');
+  let timer = 0;
+  $('#search-btn').addEventListener('click', () => {
+    if ($('#tab-search').hidden) openTabSearch(); else closeTabSearch();
+  });
+  $('#ts-close').addEventListener('click', () => closeTabSearch());
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(runTabSearch, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur(); // キーボードを閉じる
+  });
 }
 
 /* ===================================================================
@@ -856,9 +980,9 @@ function fileCard({ file, page, hits, snippet }, searching) {
   card.className = 'lib-card';
   const thumb = document.createElement('div');
   thumb.className = 'thumb';
-  if (file.thumb) {
+  if (thumbBlob(file)) {
     const img = document.createElement('img');
-    img.src = thumbUrl(file.thumb);
+    img.src = thumbUrl(thumbBlob(file));
     img.alt = '';
     thumb.appendChild(img);
   }
@@ -937,7 +1061,7 @@ async function openLibFile(fileId, page = null) {
   const file = state.lib.files.find((f) => f.id === fileId);
   if (!file) return;
   let blob = null;
-  try { blob = await idb.get(ST_BLOBS, fileId); } catch (e) { console.error(e); }
+  try { blob = pdfBlob(await idb.get(ST_BLOBS, fileId)); } catch (e) { console.error(e); }
   if (!blob) { showMessage(`${file.name} を読み込めません`); return; }
   $('#lib-search').blur();
   state.lib.gridScroll = $('#library').scrollTop;
@@ -983,6 +1107,8 @@ async function startMode() {
   closeToc();
   showMessage('');
   const tabsMode = state.mode === 'tabs';
+  closeTabSearch(true);
+  $('#search-btn').hidden = !tabsMode || state.config.showSearch === false;
   $('#tabs').hidden = !tabsMode;
   $('#libbar').hidden = true;
   $('#libtabs').hidden = true;
@@ -1014,6 +1140,7 @@ function setupIdleReset() {
     if (state.adminOpen) return arm();
     closeToc();
     if (state.mode === 'tabs') {
+      closeTabSearch(true);
       for (const d of state.docs) d.viewer.scrollTo({ top: 0 });
       setActive(0);
     } else if (state.lib.fileId || state.lib.query || state.lib.folderId !== firstFolderId()) {
@@ -1051,7 +1178,8 @@ async function analyzePdf(buf, onPage) {
     canvas.width = Math.floor(vp.width);
     canvas.height = Math.floor(vp.height);
     await page.render({ canvasContext: canvas.getContext('2d', { alpha: false }), viewport: vp }).promise;
-    const thumb = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
+    const thumbBlobData = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
+    const thumbData = thumbBlobData ? await thumbBlobData.arrayBuffer() : null;
     canvas.width = 0; canvas.height = 0;
 
     const texts = [];
@@ -1066,7 +1194,7 @@ async function analyzePdf(buf, onPage) {
         texts.push('');
       }
     }
-    return { thumb, pages: pdf.numPages, texts };
+    return { thumbData, pages: pdf.numPages, texts };
   } finally {
     pdf.destroy();
   }
@@ -1219,7 +1347,7 @@ function setupAdmin() {
     }
     for (let i = 0; i < maxFiles(); i++) {
       if (next[i]) {
-        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, blob: await toStorableBlob(next[i].blob) });
+        await idb.put(ST_SLOTS, i, { name: next[i].name, title: next[i].title, data: await next[i].blob.arrayBuffer() });
       } else {
         await idb.del(ST_SLOTS, i); // 使わない枠は削除して容量を空ける
       }
@@ -1296,8 +1424,8 @@ function setupAdmin() {
     });
     const img = document.createElement('img');
     img.alt = '';
-    if (file.thumb) {
-      const u = URL.createObjectURL(file.thumb);
+    if (thumbBlob(file)) {
+      const u = URL.createObjectURL(thumbBlob(file));
       adminThumbUrls.push(u);
       img.src = u;
     }
@@ -1451,14 +1579,14 @@ function setupAdmin() {
       prog.textContent = `読み込み中… ${i + 1} / ${pdfs.length}`;
       try {
         const buf = await f.arrayBuffer();
-        let info = { thumb: null, pages: 0, texts: [] };
+        let info = { thumbData: null, pages: 0, texts: [] };
         try {
           info = await analyzePdf(buf, (pg, total) => {
             if (total >= 20) prog.textContent = `読み込み中… ${i + 1} / ${pdfs.length}（本文読み取り ${pg} / ${total} ページ）`;
           });
         } catch (e) { console.warn('PDF の解析に失敗', f.name, e); }
         const id = newId();
-        await idb.put(ST_BLOBS, id, new Blob([buf], { type: 'application/pdf' }));
+        await idb.put(ST_BLOBS, id, buf);
         await idb.put(ST_TEXT, id, { id, pages: info.texts });
         await idb.put(ST_FILES, id, {
           id,
@@ -1467,7 +1595,7 @@ function setupAdmin() {
           title: f.name.replace(/\.pdf$/i, ''),
           size: f.size,
           pages: info.pages,
-          thumb: info.thumb,
+          thumbData: info.thumbData,
           added: Date.now(),
         });
         libChanged = true;
@@ -1637,6 +1765,7 @@ async function main() {
   $('#toc-backdrop').addEventListener('click', closeToc);
   $('#lib-back').addEventListener('click', libraryBack);
   setupLibrarySearch();
+  setupTabSearch();
   setupSwipe();
 
   let resizeTimer = 0;
